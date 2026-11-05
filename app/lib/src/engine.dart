@@ -1,0 +1,230 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'ffi/stile_ffi.dart';
+import 'models.dart';
+
+/// Platform-independent engine facade.
+abstract class StileEngine {
+  Future<StartResult> start(AppSettings settings);
+  Future<void> stop();
+  Future<EngineStatus> status();
+  Future<List<LogLine>> drainLogs();
+  String get version;
+}
+
+/// Desktop/macOS/Linux/Windows engine backed by `dart:ffi`.
+class DesktopEngine implements StileEngine {
+  DesktopEngine([StileFfi? ffi]) : _ffi = ffi ?? StileFfi.open();
+
+  final StileFfi _ffi;
+
+  @override
+  String get version => _ffi.version;
+
+  @override
+  Future<StartResult> start(AppSettings settings) async =>
+      _decodeStart(_ffi.start(settings.encode()));
+
+  @override
+  Future<void> stop() async => _ffi.stop();
+
+  @override
+  Future<EngineStatus> status() async => _decodeStatus(_ffi.status());
+
+  @override
+  Future<List<LogLine>> drainLogs() async => _ffi
+      .drainLogs()
+      .map((e) => LogLine((e['level'] as num?)?.toInt() ?? 0, e['message'] as String? ?? ''))
+      .toList();
+}
+
+/// Android engine: the TUN descriptor comes from `VpnService`, so starting is
+/// routed through a platform channel into Kotlin.
+class AndroidEngine implements StileEngine {
+  static const _channel = MethodChannel('stile/vpn');
+
+  @override
+  String get version => 'android';
+
+  @override
+  Future<StartResult> start(AppSettings settings) async {
+    final res = await _channel.invokeMethod<String>('start', {
+      // Android's VpnService owns the routing table.
+      'config': settings.encode(overrideRouteManagement: false),
+      'ipv6': settings.ipv6,
+      'mtu': settings.mtu,
+    });
+    return _decodeStart(res ?? '{}');
+  }
+
+  @override
+  Future<void> stop() async => _channel.invokeMethod<void>('stop');
+
+  @override
+  Future<EngineStatus> status() async {
+    final res = await _channel.invokeMethod<String>('status');
+    return _decodeStatus(res ?? '{}');
+  }
+
+  @override
+  Future<List<LogLine>> drainLogs() async => const [];
+}
+
+StileEngine createEngine() => Platform.isAndroid ? AndroidEngine() : DesktopEngine();
+
+StartResult _decodeStart(String raw) {
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  return StartResult(
+    ok: map['ok'] == true,
+    tunName: map['tun_name'] as String?,
+    error: map['error'] as String?,
+  );
+}
+
+EngineStatus _decodeStatus(String raw) {
+  final map = jsonDecode(raw) as Map<String, dynamic>;
+  return EngineStatus(
+    running: map['running'] == true,
+    tunName: map['tun_name'] as String?,
+    stats: EngineStats.fromJson((map['stats'] as Map?)?.cast<String, dynamic>() ?? const {}),
+  );
+}
+
+/// UI-facing state holder.
+class EngineController extends ChangeNotifier {
+  EngineController({StileEngine? engine}) : _engine = engine ?? createEngine();
+
+  final StileEngine _engine;
+
+  AppSettings settings = AppSettings();
+  bool running = false;
+  bool busy = false;
+  String? error;
+  String? tunName;
+  EngineStats stats = EngineStats.zero;
+  DateTime? startedAt;
+  final List<LogLine> logs = [];
+
+  Timer? _poll;
+
+  String get version => _engine.version;
+  bool get isAndroid => Platform.isAndroid;
+
+  Duration get uptime => startedAt == null ? Duration.zero : DateTime.now().difference(startedAt!);
+
+  Future<void> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('settings');
+      if (raw != null) {
+        settings = AppSettings.fromPrefs(jsonDecode(raw) as Map<String, dynamic>);
+      }
+      final st = await _engine.status();
+      if (st.running) {
+        running = true;
+        tunName = st.tunName;
+        startedAt = DateTime.now();
+        _startPolling();
+      }
+    } catch (e) {
+      error = 'initialisation failed: $e';
+    }
+    notifyListeners();
+  }
+
+  Future<void> save() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('settings', jsonEncode(settings.toPrefs()));
+    } catch (_) {}
+  }
+
+  Future<void> start() async {
+    if (busy || running) return;
+    busy = true;
+    error = null;
+    notifyListeners();
+    await save();
+    try {
+      final res = await _engine.start(settings);
+      if (res.ok) {
+        running = true;
+        tunName = res.tunName;
+        startedAt = DateTime.now();
+        _startPolling();
+      } else {
+        error = res.error ?? 'failed to start the engine';
+      }
+    } catch (e) {
+      error = '$e';
+    }
+    busy = false;
+    notifyListeners();
+  }
+
+  Future<void> stop() async {
+    if (busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      await _engine.stop();
+    } catch (e) {
+      error = '$e';
+    }
+    running = false;
+    _poll?.cancel();
+    _poll = null;
+    busy = false;
+    notifyListeners();
+  }
+
+  Future<void> toggle() => running ? stop() : start();
+
+  /// Apply a settings mutation and notify listeners (used by the UI).
+  void update(void Function() change) {
+    change();
+    notifyListeners();
+  }
+
+  void clearLogs() {
+    logs.clear();
+    notifyListeners();
+  }
+
+  void _startPolling() {
+    _poll ??= Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    unawaited(_tick());
+  }
+
+  Future<void> _tick() async {
+    try {
+      final st = await _engine.status();
+      stats = st.stats;
+      if (!st.running && running) {
+        running = false;
+        _poll?.cancel();
+        _poll = null;
+      }
+      final fresh = await _engine.drainLogs();
+      if (fresh.isNotEmpty) {
+        logs.insertAll(0, fresh.reversed);
+        if (logs.length > 500) logs.removeRange(500, logs.length);
+      }
+    } catch (_) {
+      // Transient ABI/JSON hiccups must not kill the UI.
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+}

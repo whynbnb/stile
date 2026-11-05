@@ -1,0 +1,34 @@
+# Rust
+/rust/target/
+**/*.rs.bk
+
+# Flutter / Dart
+/app/.dart_tool/
+/app/build/
+/app/.flutter-plugins
+/app/.flutter-plugins-dependencies
+/app/.packages
+
+# Build outputs / release binaries
+/dist/
+
+# Android
+/app/android/.gradle/
+/app/android/local.properties
+/app/android/app/src/main/jniLibs/
+
+# macOS
+/app/macos/Pods/
+/app/macos/.symlinks/
+/app/macos/Podfile.lock
+/app/macos/Flutter/ephemeral/
+
+# Linux/Windows build output
+/app/linux/flutter/ephemeral/
+/app/windows/flutter/ephemeral/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.iml

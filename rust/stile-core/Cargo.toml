@@ -1,0 +1,23 @@
+[package]
+name = "stile-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Stile core engine: userspace netstack, proxy clients, DNS fake-IP, routing"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ipnet.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+ipstack.workspace = true
+tun.workspace = true

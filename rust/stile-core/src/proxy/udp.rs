@@ -1,0 +1,239 @@
+//! SOCKS5 UDP relay.
+//!
+//! A single `UDP ASSOCIATE` control connection can multiplex datagrams to many
+//! destinations: each datagram is prefixed with the destination address and a
+//! reply carries the source address. We keep a map from remote address to the
+//! channel owned by the corresponding [`IpStackUdpStream`] task so replies can
+//! be routed back into the tunnel.
+
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use super::socks5::{self, ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6};
+use crate::config::ProxyConfig;
+use crate::netio::{udp_bind, ProtectFn};
+
+type Routes = Arc<Mutex<HashMap<SocketAddr, mpsc::UnboundedSender<Vec<u8>>>>>;
+
+pub struct UdpRelay {
+    socket: Arc<UdpSocket>,
+    routes: Routes,
+    _tasks: Vec<JoinHandle<()>>,
+}
+
+impl UdpRelay {
+    pub async fn start(proxy: &ProxyConfig, protect: Option<ProtectFn>) -> Result<Arc<Self>> {
+        let (control, relay_addr) = socks5::udp_associate(proxy, protect.as_ref()).await?;
+
+        let socket = udp_bind(
+            if relay_addr.is_ipv6() {
+                "[::]:0".parse().unwrap()
+            } else {
+                "0.0.0.0:0".parse().unwrap()
+            },
+            protect.as_ref(),
+        )
+        .await
+        .context("udp relay: bind failed")?;
+        socket
+            .connect(relay_addr)
+            .await
+            .with_context(|| format!("udp relay: connect to {relay_addr} failed"))?;
+        let socket = Arc::new(socket);
+
+        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+
+        // Keep the control connection alive; a close tears the association down.
+        let ctrl = tokio::spawn(async move {
+            let mut control = control;
+            let mut buf = [0u8; 256];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut control, &mut buf).await {
+                    Ok(0) | Err(_) => {
+                        tracing::warn!("socks5 UDP association closed by proxy");
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let read_socket = socket.clone();
+        let read_routes = routes.clone();
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0u8; 65535];
+            loop {
+                match read_socket.recv(&mut buf).await {
+                    Ok(n) => {
+                        if let Some((src, off)) = parse_header(&buf[..n]) {
+                            let payload = buf[off..n].to_vec();
+                            let tx = read_routes.lock().ok().and_then(|m| m.get(&src).cloned());
+                            match tx {
+                                Some(tx) => {
+                                    let _ = tx.send(payload);
+                                }
+                                None => tracing::trace!("udp relay: no route for {src}"),
+                            }
+                        } else {
+                            tracing::trace!("udp relay: malformed datagram from proxy");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("udp relay: recv failed: {e}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(Arc::new(UdpRelay {
+            socket,
+            routes,
+            _tasks: vec![ctrl, reader],
+        }))
+    }
+
+    /// Register a remote address and receive its inbound datagrams.
+    pub fn register(&self, remote: SocketAddr) -> mpsc::UnboundedReceiver<Vec<u8>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut m) = self.routes.lock() {
+            m.insert(remote, tx);
+        }
+        rx
+    }
+
+    pub fn unregister(&self, remote: SocketAddr) {
+        if let Ok(mut m) = self.routes.lock() {
+            m.remove(&remote);
+        }
+    }
+
+    /// Send one datagram to `remote` through the relay.
+    pub async fn send(&self, remote: SocketAddr, data: &[u8]) -> Result<()> {
+        let mut buf = Vec::with_capacity(data.len() + 22);
+        encode_header(&mut buf, remote);
+        buf.extend_from_slice(data);
+        self.socket
+            .send(&buf)
+            .await
+            .context("udp relay: send failed")?;
+        Ok(())
+    }
+}
+
+fn encode_header(buf: &mut Vec<u8>, addr: SocketAddr) {
+    buf.extend_from_slice(&[0x00, 0x00, 0x00]); // RSV + FRAG
+    match addr {
+        SocketAddr::V4(a) => {
+            buf.push(ATYP_IPV4);
+            buf.extend_from_slice(&a.ip().octets());
+            buf.extend_from_slice(&a.port().to_be_bytes());
+        }
+        SocketAddr::V6(a) => {
+            buf.push(ATYP_IPV6);
+            buf.extend_from_slice(&a.ip().octets());
+            buf.extend_from_slice(&a.port().to_be_bytes());
+        }
+    }
+}
+
+/// Parse `RSV(2) FRAG(1) ATYP ADDR PORT` and return the source plus the payload offset.
+fn parse_header(buf: &[u8]) -> Option<(SocketAddr, usize)> {
+    if buf.len() < 4 {
+        return None;
+    }
+    if buf[2] != 0x00 {
+        return None; // fragmented datagrams are not supported
+    }
+    let atyp = buf[3];
+    let mut off = 4;
+    let ip = match atyp {
+        ATYP_IPV4 => {
+            if buf.len() < off + 4 {
+                return None;
+            }
+            let ip = Ipv4Addr::new(buf[off], buf[off + 1], buf[off + 2], buf[off + 3]);
+            off += 4;
+            IpAddr::V4(ip)
+        }
+        ATYP_IPV6 => {
+            if buf.len() < off + 16 {
+                return None;
+            }
+            let mut o = [0u8; 16];
+            o.copy_from_slice(&buf[off..off + 16]);
+            off += 16;
+            IpAddr::V6(Ipv6Addr::from(o))
+        }
+        ATYP_DOMAIN => {
+            if buf.len() < off + 1 {
+                return None;
+            }
+            let len = buf[off] as usize;
+            off += 1;
+            if buf.len() < off + len {
+                return None;
+            }
+            // A domain in a reply should never happen for our use, but skip it.
+            let name = String::from_utf8_lossy(&buf[off..off + len]).into_owned();
+            off += len;
+            match name.parse::<IpAddr>() {
+                Ok(ip) => ip,
+                Err(_) => {
+                    // Cannot route by name from the relay; ignore.
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    };
+    if buf.len() < off + 2 {
+        return None;
+    }
+    let port = u16::from_be_bytes([buf[off], buf[off + 1]]);
+    off += 2;
+    Some((SocketAddr::new(ip, port), off))
+}
+
+/// Build a datagram (used by tests).
+pub fn build_datagram(addr: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(payload.len() + 22);
+    encode_header(&mut buf, addr);
+    buf.extend_from_slice(payload);
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_header() {
+        let addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let dg = build_datagram(addr, b"hello");
+        let (src, off) = parse_header(&dg).unwrap();
+        assert_eq!(src, addr);
+        assert_eq!(&dg[off..], b"hello");
+    }
+
+    #[test]
+    fn round_trips_ipv6_header() {
+        let addr: SocketAddr = "[2001:db8::1]:53".parse().unwrap();
+        let dg = build_datagram(addr, b"x");
+        let (src, off) = parse_header(&dg).unwrap();
+        assert_eq!(src, addr);
+        assert_eq!(&dg[off..], b"x");
+    }
+
+    #[test]
+    fn rejects_fragmented() {
+        let mut dg = build_datagram("1.2.3.4:1".parse().unwrap(), b"x");
+        dg[2] = 1;
+        assert!(parse_header(&dg).is_none());
+    }
+}

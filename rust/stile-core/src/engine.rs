@@ -1,0 +1,426 @@
+//! The Stile engine.
+//!
+//! Data flow:
+//!
+//! ```text
+//!   apps ──route──▶ TUN ──ipstack──▶ IpStackStream
+//!                                        │
+//!                       ┌────────────────┼─────────────────┐
+//!                       ▼                ▼                 ▼
+//!                    DNS :53       TCP (any port)     UDP (any port)
+//!                  fake-IP /       SOCKS5/HTTP        SOCKS5 UDP
+//!                  tunnelled        CONNECT            ASSOCIATE
+//! ```
+//!
+//! `ipstack` terminates TCP/UDP in userspace and hands us stream-like objects;
+//! everything past that point is proxied in Rust.
+
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use ipstack::{
+    IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, IpStackUdpStream, TcpConfig,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::{Config, DnsMode, ProxyKind};
+use crate::dns;
+use crate::fakeip::FakeIp;
+use crate::netio::ProtectFn;
+use crate::proxy::{self, udp::UdpRelay, Target};
+use crate::routing::RouteGuard;
+use crate::stats::Stats;
+use crate::tun;
+
+/// Hard cap on concurrent sessions to bound memory under a SYN flood.
+const MAX_SESSIONS: usize = 4096;
+
+/// Options that only the embedding application can supply.
+pub struct EngineOptions {
+    /// Pre-existing TUN descriptor (Android `VpnService`, `NEPacketTunnelProvider`).
+    pub tun_fd: Option<i32>,
+    /// Android `VpnService.protect` bridge. `None` on desktop.
+    pub protect: Option<ProtectFn>,
+    pub stats: Arc<Stats>,
+    /// Optional channel used to report the TUN interface name once it is up.
+    pub ready: Option<tokio::sync::oneshot::Sender<String>>,
+}
+
+impl EngineOptions {
+    pub fn new(stats: Arc<Stats>) -> Self {
+        EngineOptions {
+            tun_fd: None,
+            protect: None,
+            stats,
+            ready: None,
+        }
+    }
+}
+
+struct Ctx {
+    cfg: Arc<Config>,
+    stats: Arc<Stats>,
+    protect: Option<ProtectFn>,
+    fakeip: Option<Arc<FakeIp>>,
+    resolver: Option<SocketAddr>,
+    relay: OnceCell<Arc<UdpRelay>>,
+    cancel: CancellationToken,
+}
+
+impl Ctx {
+    /// Lazily start the SOCKS5 UDP relay on first UDP flow.
+    async fn udp_relay(&self) -> Option<Arc<UdpRelay>> {
+        if self.cfg.proxy.kind != ProxyKind::Socks5 || !self.cfg.proxy.udp {
+            return None;
+        }
+        self.relay
+            .get_or_try_init(|| async {
+                UdpRelay::start(&self.cfg.proxy, self.protect.clone()).await
+            })
+            .await
+            .ok()
+            .cloned()
+    }
+
+    /// Map a destination socket address to a proxy target, unwrapping fake IPs.
+    fn target_for(&self, peer: SocketAddr) -> Target {
+        if let Some(fake) = &self.fakeip {
+            if fake.contains(peer.ip()) {
+                if let Some(domain) = fake.domain_of(peer.ip()) {
+                    return Target::Domain(domain, peer.port());
+                }
+            }
+        }
+        Target::Ip(peer)
+    }
+}
+
+/// Run the engine until `cancel` is triggered. Returns after the TUN device and
+/// routing changes have been torn down.
+pub async fn run(cfg: Config, cancel: CancellationToken, opts: EngineOptions) -> Result<()> {
+    cfg.validate()?;
+    crate::logging::init(&cfg.log_level);
+
+    // Resolve the proxy *before* the tunnel is up: afterwards the system
+    // resolver may be routed into the very tunnel we are building.
+    let proxy_addrs = match proxy::resolve_host(&cfg.proxy.server, cfg.proxy.port).await {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!("could not pre-resolve proxy host: {e:#}");
+            Vec::new()
+        }
+    };
+
+    let tun_dev = match opts.tun_fd {
+        Some(fd) => tun::create_from_fd(fd, &cfg.tun)?,
+        None => tun::create(&cfg.tun)?,
+    };
+    let tun_name = tun_dev.name.clone();
+    tracing::info!(
+        "TUN `{tun_name}` up (mtu {}, ipv6 {})",
+        cfg.tun.mtu,
+        cfg.tun.enable_ipv6
+    );
+
+    let _guard = RouteGuard::apply(&cfg, &tun_name, &proxy_addrs)?;
+
+    if let Some(tx) = opts.ready {
+        let _ = tx.send(tun_name.clone());
+    }
+
+    let mut stack_cfg = IpStackConfig::default();
+    stack_cfg.mtu(cfg.tun.mtu)?;
+    stack_cfg.packet_information(false);
+    stack_cfg.udp_timeout(Duration::from_secs(60));
+    {
+        let mut tcp = TcpConfig::default();
+        tcp.timeout = Duration::from_secs(300);
+        stack_cfg.with_tcp_config(tcp);
+    }
+    let mut ipstack = IpStack::new(stack_cfg, tun_dev.device);
+
+    let fakeip = if cfg.dns.mode == DnsMode::FakeIp {
+        Some(Arc::new(FakeIp::new(
+            cfg.dns.fake_ipv4,
+            cfg.dns.fake_ipv6,
+            Duration::from_secs(cfg.dns.fake_ip_ttl as u64),
+            cfg.dns.fake_ip_max,
+        )))
+    } else {
+        None
+    };
+
+    let ctx = Arc::new(Ctx {
+        resolver: cfg.dns.server.parse::<SocketAddr>().ok(),
+        cfg: Arc::new(cfg),
+        stats: opts.stats.clone(),
+        protect: opts.protect,
+        fakeip,
+        relay: OnceCell::new(),
+        cancel: cancel.clone(),
+    });
+
+    tracing::info!(
+        "engine ready: proxy {}://{}:{} dns={:?}",
+        ctx.cfg.proxy.kind,
+        ctx.cfg.proxy.server,
+        ctx.cfg.proxy.port,
+        ctx.cfg.dns.mode
+    );
+    if ctx.cfg.proxy.kind == ProxyKind::Http {
+        tracing::warn!("HTTP proxy selected: UDP (QUIC, games) will not be tunnelled");
+    }
+
+    let mut sessions: JoinSet<()> = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                tracing::info!("shutdown requested");
+                break;
+            }
+            accepted = ipstack.accept() => {
+                match accepted {
+                    Ok(IpStackStream::Tcp(stream)) => {
+                        if sessions.len() >= MAX_SESSIONS {
+                            tracing::warn!("session limit reached, dropping TCP connection");
+                            continue;
+                        }
+                        let ctx = ctx.clone();
+                        sessions.spawn(async move { handle_tcp(ctx, stream).await });
+                    }
+                    Ok(IpStackStream::Udp(stream)) => {
+                        if sessions.len() >= MAX_SESSIONS {
+                            continue;
+                        }
+                        let ctx = ctx.clone();
+                        sessions.spawn(async move { handle_udp(ctx, stream).await });
+                    }
+                    Ok(IpStackStream::UnknownTransport(t)) => {
+                        tracing::trace!("ignoring transport {:?}", t.ip_protocol());
+                    }
+                    Ok(IpStackStream::UnknownNetwork(bytes)) => {
+                        tracing::trace!("ignoring {} bytes of unparsable packet", bytes.len());
+                    }
+                    Err(e) => {
+                        tracing::debug!("ipstack accept stopped: {e}");
+                        break;
+                    }
+                }
+            }
+            Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
+        }
+    }
+
+    sessions.shutdown().await;
+    drop(ipstack);
+    tracing::info!("engine stopped");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// TCP
+// ---------------------------------------------------------------------------
+
+async fn handle_tcp(ctx: Arc<Ctx>, stream: IpStackTcpStream) {
+    ctx.stats.active_tcp.fetch_add(1, Relaxed);
+    ctx.stats.tcp_connections_total.fetch_add(1, Relaxed);
+    let peer = stream.peer_addr();
+    if let Err(e) = handle_tcp_inner(&ctx, stream, peer).await {
+        tracing::debug!("tcp {peer}: {e:#}");
+    }
+    ctx.stats.active_tcp.fetch_sub(1, Relaxed);
+}
+
+async fn handle_tcp_inner(ctx: &Ctx, client: IpStackTcpStream, peer: SocketAddr) -> Result<()> {
+    if peer.port() == 53 && ctx.cfg.dns.mode != DnsMode::Disabled {
+        return dns_over_tcp(ctx, client).await;
+    }
+
+    let target = ctx.target_for(peer);
+    let upstream = proxy::connect(&ctx.cfg.proxy, &target, ctx.protect.as_ref())
+        .await
+        .with_context(|| format!("proxy connect to {target:?}"))?;
+    tracing::debug!("tcp {peer} -> {} ({})", target.host(), ctx.cfg.proxy.kind);
+
+    let (mut cr, mut cw) = tokio::io::split(client);
+    let (mut ur, mut uw) = tokio::io::split(upstream);
+    let to_upstream = proxy::copy_direction(&mut cr, &mut uw, &ctx.stats.rx_bytes);
+    let to_client = proxy::copy_direction(&mut ur, &mut cw, &ctx.stats.tx_bytes);
+    let _ = tokio::join!(to_upstream, to_client);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// UDP
+// ---------------------------------------------------------------------------
+
+async fn handle_udp(ctx: Arc<Ctx>, stream: IpStackUdpStream) {
+    ctx.stats.active_udp.fetch_add(1, Relaxed);
+    ctx.stats.udp_sessions_total.fetch_add(1, Relaxed);
+    let peer = stream.peer_addr();
+    let result = if peer.port() == 53 && ctx.cfg.dns.mode != DnsMode::Disabled {
+        dns_over_udp(&ctx, stream).await
+    } else {
+        forward_udp(&ctx, stream, peer).await
+    };
+    if let Err(e) = result {
+        tracing::debug!("udp {peer}: {e:#}");
+    }
+    ctx.stats.active_udp.fetch_sub(1, Relaxed);
+}
+
+async fn forward_udp(ctx: &Ctx, stream: IpStackUdpStream, peer: SocketAddr) -> Result<()> {
+    let Some(relay) = ctx.udp_relay().await else {
+        tracing::debug!("udp {peer}: dropped (no UDP support through this proxy)");
+        return Ok(());
+    };
+
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let mut rx = relay.register(peer);
+    let mut buf = vec![0u8; 65535];
+
+    let result: Result<()> = loop {
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => break Ok(()),
+            read = reader.read(&mut buf) => {
+                match read {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        ctx.stats.rx_bytes.fetch_add(n as u64, Relaxed);
+                        if let Err(e) = relay.send(peer, &buf[..n]).await {
+                            break Err(e);
+                        }
+                    }
+                    Err(e) => break Err(e.into()),
+                }
+            }
+            datagram = rx.recv() => {
+                match datagram {
+                    Some(data) => {
+                        ctx.stats.tx_bytes.fetch_add(data.len() as u64, Relaxed);
+                        if let Err(e) = writer.write_all(&data).await {
+                            break Err(e.into());
+                        }
+                    }
+                    None => break Ok(()),
+                }
+            }
+        }
+    };
+    relay.unregister(peer);
+    result
+}
+
+// ---------------------------------------------------------------------------
+// DNS
+// ---------------------------------------------------------------------------
+
+async fn dns_over_udp(ctx: &Ctx, mut stream: IpStackUdpStream) -> Result<()> {
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let n = match stream.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break, // timeout
+        };
+        ctx.stats.dns_queries_total.fetch_add(1, Relaxed);
+        if let Some(resp) = answer_dns(ctx, &buf[..n]).await {
+            if stream.write_all(&resp).await.is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn dns_over_tcp(ctx: &Ctx, mut stream: IpStackTcpStream) -> Result<()> {
+    loop {
+        let mut len = [0u8; 2];
+        if stream.read_exact(&mut len).await.is_err() {
+            break;
+        }
+        let n = u16::from_be_bytes(len) as usize;
+        if n == 0 || n > 8192 {
+            break;
+        }
+        let mut msg = vec![0u8; n];
+        if stream.read_exact(&mut msg).await.is_err() {
+            break;
+        }
+        ctx.stats.dns_queries_total.fetch_add(1, Relaxed);
+        if let Some(resp) = answer_dns(ctx, &msg).await {
+            if stream.write_all(&dns::tcp_frame(&resp)).await.is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Answer a DNS query according to the configured mode.
+async fn answer_dns(ctx: &Ctx, query: &[u8]) -> Option<Vec<u8>> {
+    let q = dns::parse_query(query)?;
+    let is_in = q.qclass == dns::CLASS_IN;
+
+    if ctx.cfg.dns.mode == DnsMode::FakeIp {
+        if is_in && q.qtype == dns::TYPE_A {
+            let fake = ctx.fakeip.as_ref()?;
+            let ip = fake.alloc(&q.name, false);
+            tracing::trace!("dns {} A -> {ip}", q.name);
+            return Some(dns::build_response(query, &q, &[ip]));
+        }
+        if is_in && q.qtype == dns::TYPE_AAAA {
+            if ctx.cfg.tun.enable_ipv6 {
+                let fake = ctx.fakeip.as_ref()?;
+                let ip = fake.alloc(&q.name, true);
+                tracing::trace!("dns {} AAAA -> {ip}", q.name);
+                return Some(dns::build_response(query, &q, &[ip]));
+            }
+            // IPv6 is explicitly disabled -> NODATA so clients fall back to A.
+            return Some(dns::build_response(query, &q, &[]));
+        }
+    }
+
+    // Everything else (MX, TXT, SVCB, A in tunnel mode, ...) is resolved
+    // remotely through the proxy.
+    match forward_dns(ctx, query).await {
+        Ok(resp) => Some(resp),
+        Err(e) => {
+            tracing::debug!("dns forward for {} failed: {e:#}", q.name);
+            Some(dns::build_error(query, &q, dns::RCODE_SERVFAIL))
+        }
+    }
+}
+
+/// Resolve a query remotely using DNS-over-TCP through the proxy.
+async fn forward_dns(ctx: &Ctx, query: &[u8]) -> Result<Vec<u8>> {
+    let resolver = ctx.resolver.context("no DNS resolver configured")?;
+    let mut upstream = proxy::connect(&ctx.cfg.proxy, &Target::Ip(resolver), ctx.protect.as_ref())
+        .await
+        .context("dns: proxy connect")?;
+    upstream
+        .write_all(&dns::tcp_frame(query))
+        .await
+        .context("dns: write query")?;
+    let mut len = [0u8; 2];
+    upstream
+        .read_exact(&mut len)
+        .await
+        .context("dns: read length")?;
+    let n = u16::from_be_bytes(len) as usize;
+    if n == 0 || n > 8192 {
+        bail!("dns: implausible response length {n}");
+    }
+    let mut resp = vec![0u8; n];
+    upstream
+        .read_exact(&mut resp)
+        .await
+        .context("dns: read body")?;
+    Ok(resp)
+}
