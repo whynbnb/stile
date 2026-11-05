@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "status" -> result.success(StileVpnService.status())
+                "logs" -> result.success(StileVpnService.logs())
                 else -> result.notImplemented()
             }
         }

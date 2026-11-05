@@ -93,3 +93,25 @@ pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStatus(
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+/// `external fun nativeDrainLogs(): String`
+///
+/// Returns the buffered engine logs as a JSON array. This is how the Flutter UI
+/// surfaces engine errors on Android (logcat is not always accessible).
+#[no_mangle]
+pub extern "system" fn Java_com_stile_app_StileVpnService_nativeDrainLogs(
+    env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    let ptr = crate::stile_drain_logs();
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    let result = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe { crate::stile_free_string(ptr) };
+    env.new_string(result)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}

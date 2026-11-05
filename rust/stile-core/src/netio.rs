@@ -12,10 +12,24 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 /// Callback into the host application that protects a raw file descriptor.
 pub type ProtectFn = Arc<dyn Fn(i32) -> bool + Send + Sync + 'static>;
 
+/// Run the protect hook (if any) on `fd`.
+///
+/// A present-but-failing hook is fatal: without protection the upstream socket
+/// would be captured by the VPN and loop back into the engine.
 #[inline]
-pub fn apply_protect(fd: i32, protect: Option<&ProtectFn>) {
-    if let Some(p) = protect {
-        let _ = p(fd);
+pub fn apply_protect(fd: i32, protect: Option<&ProtectFn>) -> std::io::Result<()> {
+    match protect {
+        None => Ok(()),
+        Some(p) => {
+            if p(fd) {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "VpnService.protect(fd) failed; upstream traffic would loop into the tunnel",
+                ))
+            }
+        }
     }
 }
 
@@ -29,7 +43,7 @@ pub async fn tcp_connect(
         SocketAddr::V6(_) => TcpSocket::new_v6()?,
     };
     #[cfg(unix)]
-    apply_protect(std::os::fd::AsRawFd::as_raw_fd(&socket), protect);
+    apply_protect(std::os::fd::AsRawFd::as_raw_fd(&socket), protect)?;
     #[cfg(not(unix))]
     let _ = protect;
     socket.connect(addr).await
@@ -39,7 +53,7 @@ pub async fn tcp_connect(
 pub async fn udp_bind(addr: SocketAddr, protect: Option<&ProtectFn>) -> std::io::Result<UdpSocket> {
     let socket = UdpSocket::bind(addr).await?;
     #[cfg(unix)]
-    apply_protect(std::os::fd::AsRawFd::as_raw_fd(&socket), protect);
+    apply_protect(std::os::fd::AsRawFd::as_raw_fd(&socket), protect)?;
     #[cfg(not(unix))]
     let _ = protect;
     Ok(socket)

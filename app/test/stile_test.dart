@@ -31,4 +31,36 @@ void main() {
     final json = jsonDecode(s.encode(overrideRouteManagement: false)) as Map<String, dynamic>;
     expect(json['route']['manage'], false);
   });
+
+  test('normalises a pasted proxy URL', () {
+    final s = AppSettings(server: 'socks5://bob:secret@192.168.31.101:19998');
+    s.normalizeProxy();
+    expect(s.proxyKind, ProxyKind.socks5);
+    expect(s.server, '192.168.31.101');
+    expect(s.port, 19998);
+    expect(s.username, 'bob');
+    expect(s.password, 'secret');
+  });
+
+  test('normalises http host:port', () {
+    final s = AppSettings(server: 'http://proxy.example.com:3128');
+    s.normalizeProxy();
+    expect(s.proxyKind, ProxyKind.http);
+    expect(s.server, 'proxy.example.com');
+    expect(s.port, 3128);
+  });
+
+  test('normalises bracketed IPv6', () {
+    final s = AppSettings(server: 'socks5://[2001:db8::1]:1080');
+    s.normalizeProxy();
+    expect(s.server, '2001:db8::1');
+    expect(s.port, 1080);
+  });
+
+  test('leaves a bare host untouched', () {
+    final s = AppSettings(server: '192.168.31.101', port: 1080);
+    s.normalizeProxy();
+    expect(s.server, '192.168.31.101');
+    expect(s.port, 1080);
+  });
 }

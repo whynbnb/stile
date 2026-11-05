@@ -54,9 +54,28 @@ class AndroidEngine implements StileEngine {
 
   @override
   Future<StartResult> start(AppSettings settings) async {
+    final config = settings.toEngineJson(overrideRouteManagement: false);
+
+    // Resolve a hostname proxy *before* the VPN is up. Once the tunnel owns the
+    // DNS path, `lookup_host` would return a fake-IP and the proxy connection
+    // would be sent to the wrong place.
+    final host = settings.server.trim();
+    if (host.isNotEmpty && InternetAddress.tryParse(host) == null) {
+      try {
+        final addrs = await InternetAddress.lookup(host);
+        if (addrs.isNotEmpty) {
+          final v4 = addrs.where((a) => a.type == InternetAddressType.IPv4);
+          final chosen = v4.isNotEmpty ? v4.first : addrs.first;
+          (config['proxy'] as Map<String, dynamic>)['server'] = chosen.address;
+        }
+      } catch (_) {
+        // Leave it as-is; the engine will log a resolution error.
+      }
+    }
+
     final res = await _channel.invokeMethod<String>('start', {
       // Android's VpnService owns the routing table.
-      'config': settings.encode(overrideRouteManagement: false),
+      'config': jsonEncode(config),
       'ipv6': settings.ipv6,
       'mtu': settings.mtu,
     });
@@ -73,7 +92,23 @@ class AndroidEngine implements StileEngine {
   }
 
   @override
-  Future<List<LogLine>> drainLogs() async => const [];
+  Future<List<LogLine>> drainLogs() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('logs');
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded.map((e) {
+        final m = e as Map<String, dynamic>;
+        return LogLine(
+          (m['level'] as num?)?.toInt() ?? 0,
+          m['message'] as String? ?? '',
+        );
+      }).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
 }
 
 StileEngine createEngine() => Platform.isAndroid ? AndroidEngine() : DesktopEngine();
@@ -110,6 +145,7 @@ class EngineController extends ChangeNotifier {
   EngineStats stats = EngineStats.zero;
   DateTime? startedAt;
   final List<LogLine> logs = [];
+  int settingsRevision = 0;
 
   Timer? _poll;
 
@@ -149,6 +185,24 @@ class EngineController extends ChangeNotifier {
     if (busy || running) return;
     busy = true;
     error = null;
+
+    // Accept a pasted `socks5://user:pass@host:port` URL as well as plain
+    // host/port fields.
+    settings.normalizeProxy();
+    settingsRevision++;
+    if (settings.server.isEmpty) {
+      error = 'proxy server must not be empty';
+      busy = false;
+      notifyListeners();
+      return;
+    }
+    if (settings.port <= 0 || settings.port > 65535) {
+      error = 'proxy port must be between 1 and 65535';
+      busy = false;
+      notifyListeners();
+      return;
+    }
+
     notifyListeners();
     await save();
     try {

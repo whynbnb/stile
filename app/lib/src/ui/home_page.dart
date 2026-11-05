@@ -24,6 +24,7 @@ class _HomePageState extends State<HomePage> {
   late final TextEditingController _tunName;
 
   bool _hydrated = false;
+  int _seenRevision = 0;
 
   @override
   void initState() {
@@ -40,17 +41,18 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onControllerChanged() {
-    if (!_hydrated) {
-      _hydrated = true;
-      final s = widget.controller.settings;
-      _server.text = s.server;
-      _port.text = s.port.toString();
-      _user.text = s.username;
-      _pass.text = s.password;
-      _dnsServer.text = s.dnsServer;
-      _bypass.text = s.bypass;
-      _tunName.text = s.tunName;
-    }
+    final c = widget.controller;
+    if (_hydrated && c.settingsRevision == _seenRevision) return;
+    _hydrated = true;
+    _seenRevision = c.settingsRevision;
+    final s = c.settings;
+    _server.text = s.server;
+    _port.text = s.port.toString();
+    _user.text = s.username;
+    _pass.text = s.password;
+    _dnsServer.text = s.dnsServer;
+    _bypass.text = s.bypass;
+    _tunName.text = s.tunName;
   }
 
   @override
@@ -202,7 +204,7 @@ class _HomePageState extends State<HomePage> {
                     enabled: !c.running,
                     decoration: const InputDecoration(
                       labelText: 'Server',
-                      hintText: 'host or IP',
+                      hintText: 'host/IP, or socks5://host:port',
                     ),
                     onChanged: (v) => c.settings.server = v,
                   ),

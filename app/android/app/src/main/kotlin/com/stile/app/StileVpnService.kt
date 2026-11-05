@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import org.json.JSONObject
 
 /**
  * Android VPN service.
@@ -24,6 +25,7 @@ class StileVpnService : VpnService() {
     private external fun nativeStart(config: String, tunFd: Int): String
     private external fun nativeStop()
     private external fun nativeStatus(): String
+    private external fun nativeDrainLogs(): String
 
     private var running = false
 
@@ -50,30 +52,57 @@ class StileVpnService : VpnService() {
         val builder = Builder()
             .setSession("Stile")
             .setMtu(mtu)
-            .addAddress("10.0.0.1", 24)
+            // The interface address must differ from the DNS server address,
+            // otherwise queries to 10.0.0.1 are delivered locally by the kernel
+            // and never reach the TUN device (classic tun2socks pitfall).
+            .addAddress("10.0.0.2", 24)
             .addRoute("0.0.0.0", 0)
             .addDnsServer("10.0.0.1")
             .setBlocking(false)
         if (ipv6) {
-            builder.addAddress("fd00::1", 128)
+            builder.addAddress("fd00::2", 128)
             builder.addRoute("::", 0)
             builder.addDnsServer("fd00::1")
+        }
+        // Belt and braces: make sure the app's own traffic never enters the
+        // tunnel, even if VpnService.protect() were unavailable.
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (_: Throwable) {
+            // Some OEM builds refuse self-exclusion; protect() still covers us.
         }
 
         val pfd: ParcelFileDescriptor = try {
             builder.establish()
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             null
         } ?: run {
-            deliver("""{"ok":false,"error":"VpnService.establish() failed"}""")
+            deliver(errorJson("VpnService.establish() failed"))
             return
         }
 
         // Rust takes ownership of the descriptor and closes it on shutdown.
         val fd = pfd.detachFd()
         running = true
-        val result = nativeStart(config, fd)
-        deliver(result)
+
+        // nativeStart() blocks until the engine is ready (or times out). Never
+        // do that on the main thread: it would trip the ANR watchdog.
+        Thread({
+            val result = try {
+                nativeStart(config, fd)
+            } catch (t: Throwable) {
+                errorJson(t.message ?: t.toString())
+            }
+            val ok = try {
+                JSONObject(result).optBoolean("ok", false)
+            } catch (_: Throwable) {
+                false
+            }
+            deliver(result)
+            if (!ok) {
+                stopTunnel()
+            }
+        }, "stile-engine-start").start()
     }
 
     private fun stopTunnel() {
@@ -104,6 +133,9 @@ class StileVpnService : VpnService() {
         VpnBridge.onResult = null
     }
 
+    private fun errorJson(message: String): String =
+        JSONObject().put("ok", false).put("error", message).toString()
+
     private fun postForegroundNotification() {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -124,7 +156,11 @@ class StileVpnService : VpnService() {
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -143,8 +179,9 @@ class StileVpnService : VpnService() {
             System.loadLibrary("stile")
         }
 
-        fun status(): String =
-            instance?.nativeStatus() ?: """{"running":false}"""
+        fun status(): String = instance?.nativeStatus() ?: """{"running":false}"""
+
+        fun logs(): String = instance?.nativeDrainLogs() ?: "[]"
 
         fun stop(context: Context) {
             context.startService(

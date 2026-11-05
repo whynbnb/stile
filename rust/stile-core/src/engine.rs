@@ -103,8 +103,13 @@ impl Ctx {
 
 /// Run the engine until `cancel` is triggered. Returns after the TUN device and
 /// routing changes have been torn down.
-pub async fn run(cfg: Config, cancel: CancellationToken, opts: EngineOptions) -> Result<()> {
+pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions) -> Result<()> {
     cfg.validate()?;
+    // When the host supplies the TUN descriptor (Android VpnService, macOS
+    // NetworkExtension) it also owns the interface addresses and routes.
+    if opts.tun_fd.is_some() {
+        cfg.route.manage = false;
+    }
     crate::logging::init(&cfg.log_level);
 
     // Resolve the proxy *before* the tunnel is up: afterwards the system
@@ -175,6 +180,24 @@ pub async fn run(cfg: Config, cancel: CancellationToken, opts: EngineOptions) ->
     );
     if ctx.cfg.proxy.kind == ProxyKind::Http {
         tracing::warn!("HTTP proxy selected: UDP (QUIC, games) will not be tunnelled");
+    }
+
+    // Best-effort reachability probe so a wrong address shows up in the UI logs
+    // immediately instead of as silent mid-session failures.
+    if let Some(addr) = proxy_addrs.first().copied() {
+        let protect = ctx.protect.clone();
+        tokio::spawn(async move {
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::netio::tcp_connect(addr, protect.as_ref()),
+            )
+            .await
+            {
+                Ok(Ok(_)) => tracing::info!("proxy endpoint {addr} is reachable"),
+                Ok(Err(e)) => tracing::warn!("proxy endpoint {addr} is NOT reachable: {e}"),
+                Err(_) => tracing::warn!("proxy endpoint {addr} connect timed out"),
+            }
+        });
     }
 
     let mut sessions: JoinSet<()> = JoinSet::new();

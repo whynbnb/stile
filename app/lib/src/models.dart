@@ -80,6 +80,65 @@ class AppSettings {
       .where((s) => s.isNotEmpty)
       .toList();
 
+  /// Accept `host`, `host:port`, or a full
+  /// `scheme://[user[:pass]@]host:port` and fold it into the individual fields.
+  ///
+  /// This makes the simple "Server" text field forgiving when the user pastes
+  /// the same URL they use for `curl --proxy`.
+  void normalizeProxy() {
+    var input = server.trim();
+    if (input.isEmpty) return;
+
+    if (input.contains('://')) {
+      final scheme = input.substring(0, input.indexOf('://')).toLowerCase();
+      if (scheme.startsWith('http')) {
+        proxyKind = ProxyKind.http;
+      } else if (scheme.startsWith('socks')) {
+        proxyKind = ProxyKind.socks5;
+      }
+      input = input.substring(input.indexOf('://') + 3);
+    }
+
+    final at = input.lastIndexOf('@');
+    if (at >= 0) {
+      final creds = input.substring(0, at);
+      input = input.substring(at + 1);
+      final colon = creds.indexOf(':');
+      if (colon >= 0) {
+        if (username.isEmpty) username = Uri.decodeComponent(creds.substring(0, colon));
+        if (password.isEmpty) password = Uri.decodeComponent(creds.substring(colon + 1));
+      } else if (username.isEmpty) {
+        username = Uri.decodeComponent(creds);
+      }
+    }
+
+    if (input.startsWith('[')) {
+      // [IPv6]:port
+      final end = input.indexOf(']');
+      if (end > 0) {
+        final rest = input.substring(end + 1);
+        if (rest.startsWith(':')) {
+          final p = int.tryParse(rest.substring(1));
+          if (p != null) port = p;
+        }
+        input = input.substring(1, end);
+      }
+    } else {
+      // Only treat the final colon as a port separator; bare IPv6 addresses
+      // (more than one colon) are left untouched and should be bracketed.
+      final lastColon = input.lastIndexOf(':');
+      if (lastColon > 0 && input.indexOf(':') == lastColon) {
+        final p = int.tryParse(input.substring(lastColon + 1));
+        if (p != null) {
+          port = p;
+          input = input.substring(0, lastColon);
+        }
+      }
+    }
+
+    server = input.trim();
+  }
+
   /// Build the JSON document consumed by `stile_start`.
   ///
   /// [overrideRouteManagement] lets the Android build force `manage = false`
