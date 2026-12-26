@@ -23,6 +23,11 @@
 /app/macos/Podfile.lock
 /app/macos/Flutter/ephemeral/
 
+# Native libraries copied next to Flutter runners
+/app/macos/Runner/libstile.dylib
+/app/linux/libstile.so
+/app/windows/stile.dll
+
 # Linux/Windows build output
 /app/linux/flutter/ephemeral/
 /app/windows/flutter/ephemeral/
