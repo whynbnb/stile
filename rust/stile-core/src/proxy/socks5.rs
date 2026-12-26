@@ -20,17 +20,15 @@ pub const ATYP_IPV6: u8 = 0x04;
 const METHOD_NO_AUTH: u8 = 0x00;
 const METHOD_USERPASS: u8 = 0x02;
 
-/// Connect to `target` through a SOCKS5 proxy.
-pub async fn connect(
+/// Connect to `target` through a SOCKS5 proxy at the already-resolved address
+/// `addr`. The engine caches resolved proxy addresses so it never performs a
+/// local DNS lookup after the tunnel is up.
+pub async fn connect_to(
+    addr: SocketAddr,
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
 ) -> Result<TcpStream> {
-    let addr = super::resolve_host(&proxy.server, proxy.port)
-        .await?
-        .into_iter()
-        .next()
-        .context("empty proxy address list")?;
     let mut stream = tcp_connect(addr, protect)
         .await
         .with_context(|| format!("socks5: connect to {addr} failed"))?;
@@ -48,17 +46,14 @@ pub async fn connect(
     Ok(stream)
 }
 
-/// Establish a UDP association. Returns the control connection (must be kept
-/// alive) and the relay address datagrams should be sent to.
-pub async fn udp_associate(
+/// Establish a UDP association with a SOCKS5 proxy at `addr`. Returns the
+/// control connection (must be kept alive) and the relay address datagrams
+/// should be sent to.
+pub async fn udp_associate_to(
+    addr: SocketAddr,
     proxy: &ProxyConfig,
     protect: Option<&ProtectFn>,
 ) -> Result<(TcpStream, SocketAddr)> {
-    let addr = super::resolve_host(&proxy.server, proxy.port)
-        .await?
-        .into_iter()
-        .next()
-        .context("empty proxy address list")?;
     let mut stream = tcp_connect(addr, protect)
         .await
         .with_context(|| format!("socks5: connect to {addr} failed"))?;
@@ -72,11 +67,18 @@ pub async fn udp_associate(
     if rep != 0 {
         bail!("socks5 UDP ASSOCIATE rejected: {}", reply_str(rep));
     }
-    // A relay returning 0.0.0.0 means "same host as the proxy".
-    let bind = if bind.ip().is_unspecified() {
-        SocketAddr::new(addr.ip(), bind.port())
-    } else {
-        bind
+    // A relay returning 0.0.0.0 means "same host as the proxy". A relay that
+    // returns a hostname is assumed to refer to the proxy host as well; we must
+    // never resolve it locally after the tunnel is up.
+    let bind = match bind {
+        SocksAddr::Ip(a) if a.ip().is_unspecified() => SocketAddr::new(addr.ip(), a.port()),
+        SocksAddr::Ip(a) => a,
+        SocksAddr::Domain(domain, port) => {
+            tracing::warn!(
+                "socks5 UDP relay returned hostname `{domain}:{port}`; assuming proxy host {addr}"
+            );
+            SocketAddr::new(addr.ip(), port)
+        }
     };
     Ok((stream, bind))
 }
@@ -151,8 +153,25 @@ pub fn encode_target(buf: &mut Vec<u8>, target: &Target) {
     }
 }
 
+/// Address returned by a SOCKS5 reply. Domain names are kept verbatim so the
+/// caller can decide how to handle them without triggering a local DNS lookup.
+#[derive(Debug, Clone)]
+pub enum SocksAddr {
+    Ip(SocketAddr),
+    Domain(String, u16),
+}
+
+impl SocksAddr {
+    pub fn port(&self) -> u16 {
+        match self {
+            SocksAddr::Ip(a) => a.port(),
+            SocksAddr::Domain(_, p) => *p,
+        }
+    }
+}
+
 /// Read an address in SOCKS5 form (`ATYP` already consumed).
-pub async fn read_addr<R: AsyncReadExt + Unpin>(reader: &mut R, atyp: u8) -> Result<SocketAddr> {
+pub async fn read_addr<R: AsyncReadExt + Unpin>(reader: &mut R, atyp: u8) -> Result<SocksAddr> {
     let addr = match atyp {
         ATYP_IPV4 => {
             let mut b = [0u8; 4];
@@ -172,26 +191,17 @@ pub async fn read_addr<R: AsyncReadExt + Unpin>(reader: &mut R, atyp: u8) -> Res
             let name = String::from_utf8_lossy(&b).into_owned();
             let mut port = [0u8; 2];
             reader.read_exact(&mut port).await?;
-            let port = u16::from_be_bytes(port);
-            // Resolve locally only for the relay address case; callers that
-            // need a real domain keep the port via the returned socket address.
-            let ip = tokio::net::lookup_host((name.as_str(), port))
-                .await
-                .ok()
-                .and_then(|mut it| it.next())
-                .map(|s| s.ip())
-                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-            return Ok(SocketAddr::new(ip, port));
+            return Ok(SocksAddr::Domain(name, u16::from_be_bytes(port)));
         }
         other => bail!("socks5: unknown address type {other}"),
     };
     let mut port = [0u8; 2];
     reader.read_exact(&mut port).await?;
-    Ok(SocketAddr::new(addr, u16::from_be_bytes(port)))
+    Ok(SocksAddr::Ip(SocketAddr::new(addr, u16::from_be_bytes(port))))
 }
 
 /// Read a full SOCKS5 reply header plus bound address.
-pub async fn read_reply(stream: &mut TcpStream) -> Result<(u8, SocketAddr)> {
+pub async fn read_reply(stream: &mut TcpStream) -> Result<(u8, SocksAddr)> {
     let mut head = [0u8; 4];
     stream.read_exact(&mut head).await?;
     if head[0] != VER {

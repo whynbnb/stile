@@ -14,16 +14,12 @@ use crate::util::{base64_encode, find_subsequence};
 
 const MAX_HEADER: usize = 32 * 1024;
 
-pub async fn connect(
+pub async fn connect_to(
+    addr: std::net::SocketAddr,
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
 ) -> Result<TcpStream> {
-    let addr = super::resolve_host(&proxy.server, proxy.port)
-        .await?
-        .into_iter()
-        .next()
-        .context("empty proxy address list")?;
     let mut stream = tcp_connect(addr, protect)
         .await
         .with_context(|| format!("http proxy: connect to {addr} failed"))?;

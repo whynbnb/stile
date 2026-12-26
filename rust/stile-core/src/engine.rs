@@ -16,7 +16,7 @@
 //! everything past that point is proxied in Rust.
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,6 +69,8 @@ struct Ctx {
     protect: Option<ProtectFn>,
     fakeip: Option<Arc<FakeIp>>,
     resolver: Option<SocketAddr>,
+    proxy_addrs: Vec<SocketAddr>,
+    next_proxy: AtomicUsize,
     relay: OnceCell<Arc<UdpRelay>>,
     cancel: CancellationToken,
 }
@@ -81,11 +83,38 @@ impl Ctx {
         }
         self.relay
             .get_or_try_init(|| async {
-                UdpRelay::start(&self.cfg.proxy, self.protect.clone()).await
+                UdpRelay::start(
+                    &self.cfg.proxy,
+                    &self.proxy_addrs,
+                    self.protect.clone(),
+                )
+                .await
             })
             .await
             .ok()
             .cloned()
+    }
+
+    /// Connect to the proxy using the addresses resolved before the tunnel came
+    /// up, trying each in turn and rotating the start point for load spreading.
+    async fn connect_proxy(&self, target: &Target) -> Result<tokio::net::TcpStream> {
+        let len = self.proxy_addrs.len();
+        if len == 0 {
+            bail!("no proxy address available");
+        }
+        let start = self.next_proxy.fetch_add(1, Ordering::Relaxed) % len;
+        let mut last_err = None;
+        for i in 0..len {
+            let addr = self.proxy_addrs[(start + i) % len];
+            match proxy::connect_to(addr, &self.cfg.proxy, target, self.protect.as_ref()).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) => {
+                    tracing::debug!("proxy connect via {addr} failed: {e:#}");
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("proxy connection failed")))
     }
 
     /// Map a destination socket address to a proxy target, unwrapping fake IPs.
@@ -113,14 +142,11 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
     crate::logging::init(&cfg.log_level);
 
     // Resolve the proxy *before* the tunnel is up: afterwards the system
-    // resolver may be routed into the very tunnel we are building.
-    let proxy_addrs = match proxy::resolve_host(&cfg.proxy.server, cfg.proxy.port).await {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::warn!("could not pre-resolve proxy host: {e:#}");
-            Vec::new()
-        }
-    };
+    // resolver may be routed into the very tunnel we are building. This must
+    // succeed: without cached addresses we could neither bypass nor connect.
+    let proxy_addrs = proxy::resolve_host(&cfg.proxy.server, cfg.proxy.port)
+        .await
+        .context("could not resolve proxy host before tunnel setup")?;
 
     let tun_dev = match opts.tun_fd {
         Some(fd) => tun::create_from_fd(fd, &cfg.tun)?,
@@ -161,12 +187,15 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
         None
     };
 
+    let ctx_resolver = cfg.dns.server.parse::<SocketAddr>().ok();
     let ctx = Arc::new(Ctx {
-        resolver: cfg.dns.server.parse::<SocketAddr>().ok(),
         cfg: Arc::new(cfg),
         stats: opts.stats.clone(),
         protect: opts.protect,
         fakeip,
+        resolver: ctx_resolver,
+        proxy_addrs,
+        next_proxy: AtomicUsize::new(0),
         relay: OnceCell::new(),
         cancel: cancel.clone(),
     });
@@ -184,7 +213,7 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
 
     // Best-effort reachability probe so a wrong address shows up in the UI logs
     // immediately instead of as silent mid-session failures.
-    if let Some(addr) = proxy_addrs.first().copied() {
+    if let Some(addr) = ctx.proxy_addrs.first().copied() {
         let protect = ctx.protect.clone();
         tokio::spawn(async move {
             match tokio::time::timeout(
@@ -270,7 +299,8 @@ async fn handle_tcp_inner(ctx: &Ctx, client: IpStackTcpStream, peer: SocketAddr)
     }
 
     let target = ctx.target_for(peer);
-    let upstream = proxy::connect(&ctx.cfg.proxy, &target, ctx.protect.as_ref())
+    let upstream = ctx
+        .connect_proxy(&target)
         .await
         .with_context(|| format!("proxy connect to {target:?}"))?;
     tracing::debug!("tcp {peer} -> {} ({})", target.host(), ctx.cfg.proxy.kind);
@@ -432,7 +462,8 @@ async fn answer_dns(ctx: &Ctx, query: &[u8]) -> Option<Vec<u8>> {
 /// Resolve a query remotely using DNS-over-TCP through the proxy.
 async fn forward_dns(ctx: &Ctx, query: &[u8]) -> Result<Vec<u8>> {
     let resolver = ctx.resolver.context("no DNS resolver configured")?;
-    let mut upstream = proxy::connect(&ctx.cfg.proxy, &Target::Ip(resolver), ctx.protect.as_ref())
+    let mut upstream = ctx
+        .connect_proxy(&Target::Ip(resolver))
         .await
         .context("dns: proxy connect")?;
     upstream

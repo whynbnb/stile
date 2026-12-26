@@ -27,8 +27,28 @@ pub struct UdpRelay {
 }
 
 impl UdpRelay {
-    pub async fn start(proxy: &ProxyConfig, protect: Option<ProtectFn>) -> Result<Arc<Self>> {
-        let (control, relay_addr) = socks5::udp_associate(proxy, protect.as_ref()).await?;
+    pub async fn start(
+        proxy: &ProxyConfig,
+        proxy_addrs: &[SocketAddr],
+        protect: Option<ProtectFn>,
+    ) -> Result<Arc<Self>> {
+        let mut last_err = None;
+        let mut chosen = None;
+        for addr in proxy_addrs {
+            match socks5::udp_associate_to(*addr, proxy, protect.as_ref()).await {
+                Ok((control, relay_addr)) => {
+                    chosen = Some((*addr, control, relay_addr));
+                    break;
+                }
+                Err(e) => {
+                    tracing::debug!("udp relay: UDP ASSOCIATE to {addr} failed: {e:#}");
+                    last_err = Some(e);
+                }
+            }
+        }
+        let Some((_proxy_addr, control, relay_addr)) = chosen else {
+            return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no proxy address for UDP")));
+        };
 
         let socket = udp_bind(
             if relay_addr.is_ipv6() {

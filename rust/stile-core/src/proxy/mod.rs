@@ -8,7 +8,7 @@ pub mod http;
 pub mod socks5;
 pub mod udp;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -70,16 +70,32 @@ pub async fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     Ok(addrs)
 }
 
-/// Open a TCP stream to `target` through the configured proxy.
-pub async fn connect(
+/// Open a TCP stream to `target` through the proxy at an already-resolved
+/// address. The engine uses this to avoid DNS lookups once the tunnel is up.
+pub async fn connect_to(
+    addr: SocketAddr,
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
 ) -> Result<TcpStream> {
     match proxy.kind {
-        ProxyKind::Socks5 => socks5::connect(proxy, target, protect).await,
-        ProxyKind::Http => http::connect(proxy, target, protect).await,
+        ProxyKind::Socks5 => socks5::connect_to(addr, proxy, target, protect).await,
+        ProxyKind::Http => http::connect_to(addr, proxy, target, protect).await,
     }
+}
+
+/// Convenience wrapper used by tools/tests: resolve the proxy host and connect.
+pub async fn connect(
+    proxy: &ProxyConfig,
+    target: &Target,
+    protect: Option<&ProtectFn>,
+) -> Result<TcpStream> {
+    let addr = resolve_host(&proxy.server, proxy.port)
+        .await?
+        .into_iter()
+        .next()
+        .context("empty proxy address list")?;
+    connect_to(addr, proxy, target, protect).await
 }
 
 /// Copy one direction, counting bytes, then half-close the writer.
