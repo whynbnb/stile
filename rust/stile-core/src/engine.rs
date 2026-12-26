@@ -161,7 +161,7 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
     // Resolve the proxy *before* the tunnel is up: afterwards the system
     // resolver may be routed into the very tunnel we are building. This must
     // succeed: without cached addresses we could neither bypass nor connect.
-    let proxy_addrs = proxy::resolve_host(&cfg.proxy.server, cfg.proxy.port)
+    let mut proxy_addrs = proxy::resolve_host(&cfg.proxy.server, cfg.proxy.port)
         .await
         .context("could not resolve proxy host before tunnel setup")?;
 
@@ -176,7 +176,7 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
         cfg.tun.enable_ipv6
     );
 
-    let _guard = RouteGuard::apply(&cfg, &tun_name, &proxy_addrs)?;
+    let _guard = RouteGuard::apply(&cfg, &tun_name, &mut proxy_addrs)?;
 
     if let Some(tx) = opts.ready {
         let _ = tx.send(tun_name.clone());

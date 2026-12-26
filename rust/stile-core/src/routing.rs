@@ -14,10 +14,18 @@
 //! protects proxy sockets instead.
 
 use anyhow::{bail, Context, Result};
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use std::net::{IpAddr, SocketAddr};
 use std::process::Command;
 
 use crate::config::Config;
+
+fn host_net(ip: IpAddr) -> IpNet {
+    match ip {
+        IpAddr::V4(v4) => IpNet::V4(Ipv4Net::new(v4, 32).expect("valid host prefix")),
+        IpAddr::V6(v6) => IpNet::V6(Ipv6Net::new(v6, 128).expect("valid host prefix")),
+    }
+}
 
 /// Tracks the routes added by [`RouteGuard::apply`] and removes them on drop.
 pub struct RouteGuard {
@@ -28,7 +36,10 @@ pub struct RouteGuard {
 impl RouteGuard {
     /// Apply the routing policy. Errors are returned so the caller can abort
     /// startup, but the guard always cleans up whatever it managed to add.
-    pub fn apply(cfg: &Config, tun_name: &str, proxy_addrs: &[SocketAddr]) -> Result<Self> {
+    ///
+    /// `proxy_addrs` may be filtered in place to drop address families that
+    /// have no default route (and therefore cannot be bypassed).
+    pub fn apply(cfg: &Config, tun_name: &str, proxy_addrs: &mut Vec<SocketAddr>) -> Result<Self> {
         let mut guard = RouteGuard {
             teardown: Vec::new(),
             enabled: cfg.route.manage,
@@ -38,32 +49,12 @@ impl RouteGuard {
             return Ok(guard);
         }
 
-        let mut bypass_v4: Vec<IpAddr> = Vec::new();
-        let mut bypass_v6: Vec<IpAddr> = Vec::new();
-        if cfg.route.auto_bypass_proxy {
-            for addr in proxy_addrs {
-                match addr.ip() {
-                    IpAddr::V4(ip) => bypass_v4.push(IpAddr::V4(ip)),
-                    IpAddr::V6(ip) => bypass_v6.push(IpAddr::V6(ip)),
-                }
-            }
-        }
-        for net in &cfg.route.bypass {
-            match net {
-                ipnet::IpNet::V4(n) => bypass_v4.push(IpAddr::V4(n.network())),
-                ipnet::IpNet::V6(n) => bypass_v6.push(IpAddr::V6(n.network())),
-            }
-        }
-        bypass_v4.sort();
-        bypass_v4.dedup();
-        bypass_v6.sort();
-        bypass_v6.dedup();
-
         if let Err(e) = imp::apply(
             &mut guard,
             tun_name,
-            &bypass_v4,
-            &bypass_v6,
+            proxy_addrs,
+            &cfg.route.bypass,
+            cfg.route.auto_bypass_proxy,
             cfg.tun.enable_ipv6,
         ) {
             tracing::error!("route setup failed: {e:#}");
@@ -143,17 +134,31 @@ mod imp {
     pub fn apply(
         guard: &mut RouteGuard,
         tun_name: &str,
-        bypass_v4: &[IpAddr],
-        bypass_v6: &[IpAddr],
+        proxy_addrs: &mut Vec<SocketAddr>,
+        bypass: &[IpNet],
+        auto_bypass_proxy: bool,
         enable_ipv6: bool,
     ) -> Result<()> {
         let gw4 = default_gateway(4);
-        for ip in bypass_v4 {
-            bypass_host(guard, *ip, gw4.as_ref(), false)?;
-        }
         let gw6 = default_gateway(6);
-        for ip in bypass_v6 {
-            bypass_host(guard, *ip, gw6.as_ref(), true)?;
+        if auto_bypass_proxy {
+            filter_reachable_proxies(proxy_addrs, gw4.is_some(), gw6.is_some())?;
+            for addr in proxy_addrs.iter() {
+                let gw = if addr.is_ipv4() { gw4.as_ref() } else { gw6.as_ref() };
+                bypass_net(guard, &host_net(addr.ip()), gw)?;
+            }
+        }
+        for net in bypass {
+            let gw = if matches!(net, IpNet::V4(_)) {
+                gw4.as_ref()
+            } else {
+                gw6.as_ref()
+            };
+            if gw.is_none() {
+                tracing::warn!("no default gateway for family; skipping bypass network {net}");
+                continue;
+            }
+            bypass_net(guard, net, gw)?;
         }
 
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
@@ -183,26 +188,33 @@ mod imp {
         Ok(())
     }
 
-    fn bypass_host(
-        guard: &mut RouteGuard,
-        ip: IpAddr,
-        gw: Option<&Gateway>,
-        v6: bool,
-    ) -> Result<()> {
+    fn bypass_net(guard: &mut RouteGuard, net: &IpNet, gw: Option<&Gateway>) -> Result<()> {
         let Some(gw) = gw else {
-            tracing::warn!("no default gateway for family, cannot bypass {ip}");
-            return Ok(());
+            bail!("no default gateway for bypass network {net}");
         };
-        let ip_s = ip.to_string();
         let gw_s = gw.gateway.to_string();
         let mut add = v(&["-n", "add"]);
         let mut del = v(&["-n", "delete"]);
+        let v6 = matches!(net, IpNet::V6(_));
         if v6 {
             add.push("-inet6".into());
             del.push("-inet6".into());
         }
-        add.extend(v(&["-host", &ip_s, &gw_s]));
-        del.extend(v(&["-host", &ip_s]));
+        let bits = if v6 { 128 } else { 32 };
+        let network = net.network().to_string();
+        let is_host = net.prefix_len() == bits;
+        let dst = if is_host {
+            network.clone()
+        } else {
+            format!("{network}/{}", net.prefix_len())
+        };
+        if is_host {
+            add.extend(v(&["-host", &dst, &gw_s]));
+            del.extend(v(&["-host", &dst]));
+        } else {
+            add.extend(v(&["-net", &dst, &gw_s]));
+            del.extend(v(&["-net", &dst]));
+        }
         guard.add("route", &add, "route", &del)
     }
 
@@ -246,17 +258,31 @@ mod imp {
     pub fn apply(
         guard: &mut RouteGuard,
         tun_name: &str,
-        bypass_v4: &[IpAddr],
-        bypass_v6: &[IpAddr],
+        proxy_addrs: &mut Vec<SocketAddr>,
+        bypass: &[IpNet],
+        auto_bypass_proxy: bool,
         enable_ipv6: bool,
     ) -> Result<()> {
         let gw4 = default_gateway(4);
-        for ip in bypass_v4 {
-            bypass_host(guard, *ip, gw4.as_ref(), false)?;
-        }
         let gw6 = default_gateway(6);
-        for ip in bypass_v6 {
-            bypass_host(guard, *ip, gw6.as_ref(), true)?;
+        if auto_bypass_proxy {
+            filter_reachable_proxies(proxy_addrs, gw4.is_some(), gw6.is_some())?;
+            for addr in proxy_addrs.iter() {
+                let gw = if addr.is_ipv4() { gw4.as_ref() } else { gw6.as_ref() };
+                bypass_net(guard, &host_net(addr.ip()), gw)?;
+            }
+        }
+        for net in bypass {
+            let gw = if matches!(net, IpNet::V4(_)) {
+                gw4.as_ref()
+            } else {
+                gw6.as_ref()
+            };
+            if gw.is_none() {
+                tracing::warn!("no default gateway for family; skipping bypass network {net}");
+                continue;
+            }
+            bypass_net(guard, net, gw)?;
         }
 
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
@@ -286,18 +312,12 @@ mod imp {
         Ok(())
     }
 
-    fn bypass_host(
-        guard: &mut RouteGuard,
-        ip: IpAddr,
-        gw: Option<&Gateway>,
-        v6: bool,
-    ) -> Result<()> {
+    fn bypass_net(guard: &mut RouteGuard, net: &IpNet, gw: Option<&Gateway>) -> Result<()> {
         let Some(gw) = gw else {
-            tracing::warn!("no default gateway, cannot bypass {ip}");
-            return Ok(());
+            bail!("no default gateway for bypass network {net}");
         };
-        let prefix = if v6 { "/128" } else { "/32" };
-        let dst = format!("{ip}{prefix}");
+        let v6 = matches!(net, IpNet::V6(_));
+        let dst = format!("{}/{}", net.network(), net.prefix_len());
         let mut add = v(&["route"]);
         let mut del = v(&["route"]);
         if v6 {
@@ -362,17 +382,31 @@ mod imp {
     pub fn apply(
         guard: &mut RouteGuard,
         tun_name: &str,
-        bypass_v4: &[IpAddr],
-        bypass_v6: &[IpAddr],
+        proxy_addrs: &mut Vec<SocketAddr>,
+        bypass: &[IpNet],
+        auto_bypass_proxy: bool,
         enable_ipv6: bool,
     ) -> Result<()> {
         let gw4 = default_gateway(4);
-        for ip in bypass_v4 {
-            bypass_host(guard, *ip, gw4.as_ref())?;
-        }
         let gw6 = default_gateway(6);
-        for ip in bypass_v6 {
-            bypass_host(guard, *ip, gw6.as_ref())?;
+        if auto_bypass_proxy {
+            filter_reachable_proxies(proxy_addrs, gw4.is_some(), gw6.is_some())?;
+            for addr in proxy_addrs.iter() {
+                let gw = if addr.is_ipv4() { gw4.as_ref() } else { gw6.as_ref() };
+                bypass_net(guard, &host_net(addr.ip()), gw)?;
+            }
+        }
+        for net in bypass {
+            let gw = if matches!(net, IpNet::V4(_)) {
+                gw4.as_ref()
+            } else {
+                gw6.as_ref()
+            };
+            if gw.is_none() {
+                tracing::warn!("no default gateway for family; skipping bypass network {net}");
+                continue;
+            }
+            bypass_net(guard, net, gw)?;
         }
 
         let idx = tun_ifindex(tun_name);
@@ -445,47 +479,46 @@ mod imp {
         Ok(())
     }
 
-    fn bypass_host(guard: &mut RouteGuard, ip: IpAddr, gw: Option<&Gateway>) -> Result<()> {
+    fn bypass_net(guard: &mut RouteGuard, net: &IpNet, gw: Option<&Gateway>) -> Result<()> {
         let Some(gw) = gw else {
-            tracing::warn!("no default gateway, cannot bypass {ip}");
-            return Ok(());
+            bail!("no default gateway for bypass network {net}");
         };
-        let ip_s = ip.to_string();
-        match ip {
-            IpAddr::V4(_) => guard.add(
-                "route",
-                &v(&[
-                    "add",
-                    &ip_s,
-                    "mask",
-                    "255.255.255.255",
-                    &gw.gateway.to_string(),
-                    "metric",
-                    "1",
-                ]),
-                "route",
-                &v(&["delete", &ip_s]),
-            ),
-            IpAddr::V6(_) => guard.add(
-                "netsh",
-                &v(&[
-                    "interface",
-                    "ipv6",
-                    "add",
+        match net {
+            IpNet::V4(v4) => {
+                let network = v4.network().to_string();
+                let mask = v4.netmask().to_string();
+                guard.add(
                     "route",
-                    &format!("{ip_s}/128"),
-                    &gw.gateway.to_string(),
-                    &format!("interface={}", gw.device),
-                ]),
-                "netsh",
-                &v(&[
-                    "interface",
-                    "ipv6",
-                    "delete",
+                    &v(&[
+                        "add",
+                        &network,
+                        "mask",
+                        &mask,
+                        &gw.gateway.to_string(),
+                        "metric",
+                        "1",
+                    ]),
                     "route",
-                    &format!("{ip_s}/128"),
-                ]),
-            ),
+                    &v(&["delete", &network, "mask", &mask]),
+                )
+            }
+            IpNet::V6(v6) => {
+                let dst = format!("{}/{}", v6.network(), v6.prefix_len());
+                guard.add(
+                    "netsh",
+                    &v(&[
+                        "interface",
+                        "ipv6",
+                        "add",
+                        "route",
+                        &dst,
+                        &gw.gateway.to_string(),
+                        &format!("interface={}", gw.device),
+                    ]),
+                    "netsh",
+                    &v(&["interface", "ipv6", "delete", "route", &dst]),
+                )
+            }
         }
     }
 
@@ -533,11 +566,37 @@ mod imp {
     pub fn apply(
         _guard: &mut RouteGuard,
         _tun_name: &str,
-        _bypass_v4: &[IpAddr],
-        _bypass_v6: &[IpAddr],
+        _proxy_addrs: &mut Vec<SocketAddr>,
+        _bypass: &[IpNet],
+        _auto_bypass_proxy: bool,
         _enable_ipv6: bool,
     ) -> Result<()> {
         tracing::info!("route management is a no-op on this platform");
         Ok(())
     }
+}
+
+/// Drop proxy addresses whose address family has no default route. Without a
+/// bypass route those connections would be captured by the TUN and loop.
+/// Fails when no usable address remains and bypassing was requested.
+fn filter_reachable_proxies(
+    proxy_addrs: &mut Vec<SocketAddr>,
+    has_v4: bool,
+    has_v6: bool,
+) -> Result<()> {
+    let before = proxy_addrs.len();
+    proxy_addrs.retain(|a| if a.is_ipv4() { has_v4 } else { has_v6 });
+    proxy_addrs.sort();
+    proxy_addrs.dedup();
+    if before > 0 && proxy_addrs.is_empty() {
+        bail!("no default route available to bypass the proxy endpoint");
+    }
+    if proxy_addrs.len() < before {
+        tracing::warn!(
+            "dropping proxy addresses without a matching default route ({} of {} remain)",
+            proxy_addrs.len(),
+            before
+        );
+    }
+    Ok(())
 }
