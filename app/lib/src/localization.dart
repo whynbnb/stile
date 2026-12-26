@@ -78,6 +78,40 @@ class AppStrings {
   String get clear => _pick('Clear', '清空');
   String get noLogs => _pick('No log lines yet', '暂无日志');
 
+  String get about => _pick('About', '关于');
+  String get aboutStile => _pick('About Stile', '关于 Stile');
+  String get appTagline => _pick('SOCKS5 / HTTP proxy → TUN/VPN', 'SOCKS5 / HTTP 代理 → TUN/VPN');
+  String get appDescription => _pick(
+      'A cross-platform SOCKS5 / HTTP proxy → TUN/VPN client for Android, '
+          'Windows, macOS and Linux, built with Flutter for the UI and Rust '
+          'for the network engine.',
+      '跨平台 SOCKS5 / HTTP 代理 → TUN/VPN 客户端，支持 Android、Windows、'
+          'macOS 和 Linux；界面基于 Flutter，网络引擎基于 Rust。');
+  String get versionLabel => _pick('Version', '版本');
+  String get engineVersionLabel => _pick('Engine version', '引擎版本');
+  String get techStack => _pick('Flutter UI · Rust network engine', 'Flutter 界面 · Rust 网络引擎');
+  String get repository => _pick('Repository', '代码仓库');
+  String get copyLink => _pick('Copy link', '复制链接');
+  String get linkCopied => _pick('Repository link copied', '已复制仓库链接');
+  String get license => _pick('License', '许可证');
+  String get licenseName => _pick('GNU General Public License v3.0 (GPLv3)',
+      'GNU 通用公共许可证 v3.0（GPLv3）');
+  String get viewLicense => _pick('View', '查看');
+  String get close => _pick('Close', '关闭');
+  String get licenseLoadFailed =>
+      _pick('Could not load license text', '无法加载许可证文本');
+  String get openSourceStatement => _pick(
+      'Stile is free and open-source software licensed under the GNU General '
+          'Public License v3.0 (GPLv3). You may use, study, share and modify '
+          'it under the terms of that license.',
+      'Stile 是基于 GNU 通用公共许可证 v3.0（GPLv3）发布的自由开源软件，'
+          '可在该许可证条款下自由使用、研究、分享和修改。');
+  String get credits => _pick('Credits', '致谢');
+  String get vibeCodingCredit => _pick(
+      'Vibe Coded with (DeepSeek V4.1 Flash 1214 / OpenCode / HITL)',
+      'Vibe Coding而成（DeepSeek V4.1 Flash 1214 / OpenCode / HITL）');
+  String get copyright => _pick('Copyright © 2026 whynbnb', '版权所有 © 2026 whynbnb');
+
   String formatDuration(Duration d) {
     final h = d.inHours;
     final m = d.inMinutes % 60;

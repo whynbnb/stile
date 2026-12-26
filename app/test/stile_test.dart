@@ -1,7 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stile/src/localization.dart';
 import 'package:stile/src/models.dart';
+import 'package:stile/src/ui/about_page.dart';
 
 void main() {
   test('settings serialise to the engine JSON schema', () {
@@ -62,5 +66,42 @@ void main() {
     s.normalizeProxy();
     expect(s.server, '192.168.31.101');
     expect(s.port, 1080);
+  });
+
+  testWidgets('about page shows repository and GPLv3 license', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: const [
+        AppStringsDelegate(),
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: const AboutPage(engineVersion: '1.0.0'),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Stile'), findsOneWidget);
+    expect(find.text(AboutPage.repositoryUrl), findsOneWidget);
+    expect(find.textContaining('GPLv3'), findsWidgets);
+  });
+
+  testWidgets('about page is localized in Chinese', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh'),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: const [
+        AppStringsDelegate(),
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: const AboutPage(),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('关于 Stile'), findsOneWidget);
+    expect(find.textContaining('GPLv3'), findsWidgets);
   });
 }

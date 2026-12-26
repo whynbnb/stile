@@ -71,7 +71,10 @@ class _HomePageState extends State<HomePage> {
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(preferences: widget.preferences),
+        builder: (_) => SettingsPage(
+          preferences: widget.preferences,
+          engineVersion: widget.controller.version,
+        ),
       ),
     );
   }

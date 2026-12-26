@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+/// Keep in sync with `version` in `pubspec.yaml`.
+const String kAppVersion = '1.0.0';
+
 /// Upstream proxy protocol.
 enum ProxyKind { socks5, http }
 

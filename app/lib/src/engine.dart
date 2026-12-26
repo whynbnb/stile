@@ -57,7 +57,7 @@ class AndroidEngine implements StileEngine {
   static const _channel = MethodChannel('stile/vpn');
 
   @override
-  String get version => 'android';
+  String get version => kAppVersion;
 
   @override
   Future<StartResult> start(AppSettings settings) async {

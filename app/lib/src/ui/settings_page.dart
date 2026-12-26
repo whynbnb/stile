@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../app_preferences.dart';
 import '../localization.dart';
+import 'about_page.dart';
 
 /// Settings screen opened from the AppBar; deliberately not a tab.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.preferences});
+  const SettingsPage({super.key, required this.preferences, this.engineVersion});
 
   final AppPreferences preferences;
+  final String? engineVersion;
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +80,22 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: Text(l.aboutStile),
+                  subtitle: Text(l.about),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => AboutPage(engineVersion: engineVersion),
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
