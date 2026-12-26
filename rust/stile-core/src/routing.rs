@@ -183,6 +183,13 @@ mod imp {
                     return Err(e);
                 }
                 tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
+                // Fall back to a kernel blackhole route.
+                let _ = guard.add(
+                    "route",
+                    &v(&["-n", "add", "-inet6", "-blackhole", net, "::1"]),
+                    "route",
+                    &v(&["-n", "delete", "-inet6", "-blackhole", net]),
+                );
             }
         }
         Ok(())
@@ -192,7 +199,14 @@ mod imp {
         let Some(gw) = gw else {
             bail!("no default gateway for bypass network {net}");
         };
-        let gw_s = gw.gateway.to_string();
+        // IPv6 link-local gateways need their interface scope (e.g. %en0) for
+        // the route command to accept them.
+        let gw_s = match gw.gateway {
+            IpAddr::V6(v6) if v6.is_unicast_link_local() && !gw.device.is_empty() => {
+                format!("{v6}%{}", gw.device)
+            }
+            other => other.to_string(),
+        };
         let mut add = v(&["-n", "add"]);
         let mut del = v(&["-n", "delete"]);
         let v6 = matches!(net, IpNet::V6(_));
@@ -306,7 +320,17 @@ mod imp {
                 if enable_ipv6 {
                     return Err(e);
                 }
-                tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
+                tracing::debug!("cannot install IPv6 capture route {net}: {e:#}");
+                if let Err(fallback) = guard.add(
+                    "ip",
+                    &v(&["-6", "route", "add", "blackhole", net]),
+                    "ip",
+                    &v(&["-6", "route", "del", "blackhole", net]),
+                ) {
+                    tracing::warn!(
+                        "cannot install IPv6 blackhole fallback for {net}: {fallback:#}"
+                    );
+                }
             }
         }
         Ok(())
@@ -473,7 +497,7 @@ mod imp {
                 if enable_ipv6 {
                     return Err(e);
                 }
-                tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
+                tracing::warn!("cannot install IPv6 capture route {net}: {e:#}");
             }
         }
         Ok(())
