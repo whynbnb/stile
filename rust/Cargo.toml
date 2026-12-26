@@ -39,5 +39,5 @@ tun = { version = "0.7", features = ["async"] }
 lto = "thin"
 codegen-units = 1
 opt-level = 3
-panic = "abort"
+panic = "unwind"
 strip = true
