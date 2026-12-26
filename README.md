@@ -117,6 +117,9 @@ DNS handling, UDP, route loops, IPv6, MTU and the performance model.
   flow (no leak, but it uses the remote resolver instead of fake-IP).
 - ICMP (ping) is not proxied.
 - Windows routing is best-effort and less battle-tested than Linux/macOS.
+- If the proxy server is configured as a hostname, that hostname is resolved
+  via the local system resolver before the tunnel comes up; configure an IP
+  address to avoid disclosing the proxy hostname to local DNS.
 
 ## License
 

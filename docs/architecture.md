@@ -57,6 +57,10 @@ and therefore do not leak — they simply use their own remote resolver.
   is full-cone for practical purposes.
 - HTTP proxies: UDP cannot be tunnelled; UDP flows are logged and dropped, so
   QUIC/games degrade. (A `udpgw` UDP-over-TCP gateway is the natural extension.)
+- One UDP association multiplexes all local flows. Replies from IP targets are
+  matched by source IP/port; replies for fake-IP domain targets are matched by
+  destination port, so two concurrent domain flows on the same port can be
+  ambiguous (a limitation of multiplexed SOCKS5 UDP without flow IDs).
 
 ### 3. Route loops
 
@@ -72,10 +76,12 @@ On Android there is no route editing: the app calls
 
 ### 4. IPv6
 
-IPv6 is **opt-in**. When disabled, no `::/1` route is added, AAAA answers are
-suppressed, and no IPv6 address is assigned to the TUN interface — so IPv6
-cannot silently leak. When enabled, the interface gets `fd00::1/128`, `::/1` +
-`8000::/1` routes are added, and AAAA questions receive fake IPv6 answers.
+IPv6 is **opt-in**, but IPv6 traffic is always captured so it cannot leak around
+the tunnel. When disabled, AAAA answers are suppressed, `::/1` + `8000::/1` are
+still routed to the TUN (or a kernel blackhole fallback) and IPv6 flows are
+dropped by the engine; on Android the VPN still claims the IPv6 route. When
+enabled, the interface gets `fd00::1/128`, `::/1` + `8000::/1` routes are added,
+and AAAA questions receive fake IPv6 answers.
 
 ### 5. MTU
 
