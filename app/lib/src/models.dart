@@ -17,21 +17,6 @@ extension DnsModeX on DnsMode {
         DnsMode.tunnel => 'tunnel',
         DnsMode.disabled => 'disabled',
       };
-
-  String get label => switch (this) {
-        DnsMode.fakeIp => 'Fake-IP (recommended)',
-        DnsMode.tunnel => 'Tunnel via proxy',
-        DnsMode.disabled => 'Disabled',
-      };
-
-  String get hint => switch (this) {
-        DnsMode.fakeIp =>
-          'Queries are answered locally with reserved addresses; the proxy '
-              'resolves the real names. No DNS leak.',
-        DnsMode.tunnel =>
-          'Queries are forwarded to a resolver through the proxy (DNS over TCP).',
-        DnsMode.disabled => 'DNS is proxied like any other UDP/TCP flow.',
-      };
 }
 
 /// All user-tunable settings, serialisable to the engine's JSON schema.

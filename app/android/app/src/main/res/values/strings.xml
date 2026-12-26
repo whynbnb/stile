@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stile</string>
+    <string name="vpn_channel_name">Stile</string>
+    <string name="vpn_notification_title">Stile</string>
+    <string name="vpn_notification_active">Tunnel is active</string>
+</resources>

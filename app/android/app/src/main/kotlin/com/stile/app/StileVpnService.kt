@@ -140,7 +140,11 @@ class StileVpnService : VpnService() {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Stile", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.vpn_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                )
             )
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -150,8 +154,8 @@ class StileVpnService : VpnService() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("Stile")
-            .setContentText("Tunnel is active")
+            .setContentTitle(getString(R.string.vpn_notification_title))
+            .setContentText(getString(R.string.vpn_notification_active))
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setOngoing(true)
             .build()

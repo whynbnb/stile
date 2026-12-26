@@ -2,13 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../app_preferences.dart';
 import '../engine.dart';
+import '../localization.dart';
 import '../models.dart';
+import 'settings_page.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.controller});
+  const HomePage({super.key, required this.controller, required this.preferences});
 
   final EngineController controller;
+  final AppPreferences preferences;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -64,9 +68,18 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsPage(preferences: widget.preferences),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final l = context.strings;
     return AnimatedBuilder(
       animation: c,
       builder: (context, _) {
@@ -76,9 +89,14 @@ class _HomePageState extends State<HomePage> {
             actions: [
               Center(
                 child: Padding(
-                  padding: const EdgeInsets.only(right: 16),
+                  padding: const EdgeInsets.only(right: 4),
                   child: Text('v${c.version}', style: Theme.of(context).textTheme.labelMedium),
                 ),
+              ),
+              IconButton(
+                tooltip: l.settings,
+                icon: const Icon(Icons.settings),
+                onPressed: _openSettings,
               ),
             ],
           ),
@@ -103,6 +121,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _connectionCard(BuildContext context, EngineController c) {
     final scheme = Theme.of(context).colorScheme;
+    final l = context.strings;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -121,13 +140,13 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        c.running ? 'Connected' : 'Disconnected',
+                        c.running ? l.connected : l.disconnected,
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
                         c.running
-                            ? 'TUN ${c.tunName ?? '-'} · up ${_formatDuration(c.uptime)}'
-                            : 'Traffic is not being tunnelled',
+                            ? l.tunUp(c.tunName ?? '-', l.formatDuration(c.uptime))
+                            : l.notTunnelled,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
@@ -144,7 +163,7 @@ class _HomePageState extends State<HomePage> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  c.error!,
+                  l.engineError(c.error!),
                   style: TextStyle(color: scheme.onErrorContainer),
                   maxLines: 4,
                   overflow: TextOverflow.ellipsis,
@@ -165,7 +184,7 @@ class _HomePageState extends State<HomePage> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : Icon(c.running ? Icons.stop : Icons.play_arrow),
-              label: Text(c.running ? 'Disconnect' : 'Connect'),
+              label: Text(c.running ? l.disconnect : l.connect),
             ),
           ],
         ),
@@ -174,13 +193,14 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _serverCard(BuildContext context, EngineController c) {
+    final l = context.strings;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Proxy', style: Theme.of(context).textTheme.titleMedium),
+            Text(l.proxy, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
             SegmentedButton<ProxyKind>(
               segments: const [
@@ -202,9 +222,9 @@ class _HomePageState extends State<HomePage> {
                   child: TextField(
                     controller: _server,
                     enabled: !c.running,
-                    decoration: const InputDecoration(
-                      labelText: 'Server',
-                      hintText: 'host/IP, or socks5://host:port',
+                    decoration: InputDecoration(
+                      labelText: l.server,
+                      hintText: l.serverHint,
                     ),
                     onChanged: (v) => c.settings.server = v,
                   ),
@@ -215,7 +235,7 @@ class _HomePageState extends State<HomePage> {
                     controller: _port,
                     enabled: !c.running,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Port'),
+                    decoration: InputDecoration(labelText: l.port),
                     onChanged: (v) => c.settings.port = int.tryParse(v) ?? c.settings.port,
                   ),
                 ),
@@ -228,7 +248,7 @@ class _HomePageState extends State<HomePage> {
                   child: TextField(
                     controller: _user,
                     enabled: !c.running,
-                    decoration: const InputDecoration(labelText: 'Username (optional)'),
+                    decoration: InputDecoration(labelText: l.usernameOptional),
                     onChanged: (v) => c.settings.username = v,
                   ),
                 ),
@@ -238,7 +258,7 @@ class _HomePageState extends State<HomePage> {
                     controller: _pass,
                     enabled: !c.running,
                     obscureText: true,
-                    decoration: const InputDecoration(labelText: 'Password (optional)'),
+                    decoration: InputDecoration(labelText: l.passwordOptional),
                     onChanged: (v) => c.settings.password = v,
                   ),
                 ),
@@ -246,8 +266,8 @@ class _HomePageState extends State<HomePage> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Forward UDP (SOCKS5)'),
-              subtitle: const Text('QUIC, games and voice need this'),
+              title: Text(l.forwardUdp),
+              subtitle: Text(l.forwardUdpHint),
               value: c.settings.udp,
               onChanged: c.running || c.settings.proxyKind == ProxyKind.http
                   ? null
@@ -263,19 +283,20 @@ class _HomePageState extends State<HomePage> {
 
   Widget _tunnelCard(BuildContext context, EngineController c) {
     final s = c.settings;
+    final l = context.strings;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Tunnel', style: Theme.of(context).textTheme.titleMedium),
+            Text(l.tunnel, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
             DropdownButtonFormField<DnsMode>(
               initialValue: s.dnsMode,
-              decoration: const InputDecoration(labelText: 'DNS mode'),
+              decoration: InputDecoration(labelText: l.dnsMode),
               items: DnsMode.values
-                  .map((m) => DropdownMenuItem(value: m, child: Text(m.label)))
+                  .map((m) => DropdownMenuItem(value: m, child: Text(l.dnsModeLabel(m))))
                   .toList(),
               onChanged: c.running
                   ? null
@@ -285,14 +306,14 @@ class _HomePageState extends State<HomePage> {
             ),
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Text(s.dnsMode.hint, style: Theme.of(context).textTheme.bodySmall),
+              child: Text(l.dnsModeHint(s.dnsMode), style: Theme.of(context).textTheme.bodySmall),
             ),
             if (s.dnsMode == DnsMode.tunnel) ...[
               const SizedBox(height: 12),
               TextField(
                 controller: _dnsServer,
                 enabled: !c.running,
-                decoration: const InputDecoration(labelText: 'Resolver (host:port)'),
+                decoration: InputDecoration(labelText: l.resolver),
                 onChanged: (v) => s.dnsServer = v,
               ),
             ],
@@ -319,8 +340,8 @@ class _HomePageState extends State<HomePage> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Enable IPv6 (dual stack)'),
-              subtitle: const Text('Leave off to avoid IPv6 leaks'),
+              title: Text(l.enableIpv6),
+              subtitle: Text(l.enableIpv6Hint),
               value: s.ipv6,
               onChanged: c.running
                   ? null
@@ -331,8 +352,8 @@ class _HomePageState extends State<HomePage> {
             if (!c.isAndroid) ...[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Manage OS routes'),
-                subtitle: const Text('Adds split default routes and bypasses the proxy'),
+                title: Text(l.manageRoutes),
+                subtitle: Text(l.manageRoutesHint),
                 value: s.manageRoutes,
                 onChanged: c.running
                     ? null
@@ -343,9 +364,9 @@ class _HomePageState extends State<HomePage> {
               TextField(
                 controller: _tunName,
                 enabled: !c.running,
-                decoration: const InputDecoration(
-                  labelText: 'Interface name (optional)',
-                  hintText: 'e.g. utun7 or stile0',
+                decoration: InputDecoration(
+                  labelText: l.interfaceName,
+                  hintText: l.interfaceNameHint,
                 ),
                 onChanged: (v) => s.tunName = v,
               ),
@@ -356,9 +377,9 @@ class _HomePageState extends State<HomePage> {
               enabled: !c.running,
               minLines: 1,
               maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Extra bypass networks',
-                hintText: '192.168.0.0/16, 10.0.0.0/8',
+              decoration: InputDecoration(
+                labelText: l.extraBypass,
+                hintText: l.extraBypassHint,
               ),
               onChanged: (v) => s.bypass = v,
             ),
@@ -370,13 +391,14 @@ class _HomePageState extends State<HomePage> {
 
   Widget _statsCard(BuildContext context, EngineController c) {
     final st = c.stats;
+    final l = context.strings;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Statistics', style: Theme.of(context).textTheme.titleMedium),
+            Text(l.statistics, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -404,6 +426,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _logsCard(BuildContext context, EngineController c) {
+    final l = context.strings;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -412,15 +435,15 @@ class _HomePageState extends State<HomePage> {
           children: [
             Row(
               children: [
-                Text('Logs', style: Theme.of(context).textTheme.titleMedium),
+                Text(l.logs, style: Theme.of(context).textTheme.titleMedium),
                 const Spacer(),
-                TextButton(onPressed: c.clearLogs, child: const Text('Clear')),
+                TextButton(onPressed: c.clearLogs, child: Text(l.clear)),
               ],
             ),
             SizedBox(
               height: 240,
               child: c.logs.isEmpty
-                  ? const Center(child: Text('No log lines yet'))
+                  ? Center(child: Text(l.noLogs))
                   : ListView.builder(
                       itemCount: c.logs.length,
                       itemBuilder: (context, i) {
@@ -466,12 +489,4 @@ class _HomePageState extends State<HomePage> {
     return '${value.toStringAsFixed(value >= 100 || unit == 0 ? 0 : 1)} ${units[unit]}';
   }
 
-  String _formatDuration(Duration d) {
-    final h = d.inHours;
-    final m = d.inMinutes % 60;
-    final s = d.inSeconds % 60;
-    if (h > 0) return '${h}h ${m}m';
-    if (m > 0) return '${m}m ${s}s';
-    return '${s}s';
-  }
 }
