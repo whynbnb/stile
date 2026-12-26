@@ -167,6 +167,7 @@ pub async fn copy_direction<R, W>(
     from: &mut R,
     to: &mut W,
     counter: &AtomicU64,
+    upstream_counter: &AtomicU64,
 ) -> std::io::Result<u64>
 where
     R: AsyncRead + Unpin,
@@ -181,6 +182,7 @@ where
         }
         to.write_all(&buf[..n]).await?;
         counter.fetch_add(n as u64, Ordering::Relaxed);
+        upstream_counter.fetch_add(n as u64, Ordering::Relaxed);
         total += n as u64;
     }
     let _ = to.shutdown().await;

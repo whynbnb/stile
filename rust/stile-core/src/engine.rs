@@ -340,8 +340,18 @@ async fn handle_tcp_inner(ctx: &Ctx, client: IpStackTcpStream, peer: SocketAddr)
 
     let (mut cr, mut cw) = tokio::io::split(client);
     let (mut ur, mut uw) = tokio::io::split(upstream);
-    let to_upstream = proxy::copy_direction(&mut cr, &mut uw, &ctx.stats.rx_bytes);
-    let to_client = proxy::copy_direction(&mut ur, &mut cw, &ctx.stats.tx_bytes);
+    let to_upstream = proxy::copy_direction(
+        &mut cr,
+        &mut uw,
+        &ctx.stats.rx_bytes,
+        &ctx.stats.upstream_tx_bytes,
+    );
+    let to_client = proxy::copy_direction(
+        &mut ur,
+        &mut cw,
+        &ctx.stats.tx_bytes,
+        &ctx.stats.upstream_rx_bytes,
+    );
     let _ = tokio::join!(to_upstream, to_client);
     Ok(())
 }
