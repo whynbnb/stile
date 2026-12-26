@@ -58,29 +58,44 @@ struct CallbackWriter;
 impl<'a> MakeWriter<'a> for CallbackWriter {
     type Writer = CallbackWriterImpl;
     fn make_writer(&'a self) -> Self::Writer {
-        CallbackWriterImpl
+        CallbackWriterImpl { buf: String::new() }
     }
 }
 
-struct CallbackWriterImpl;
+struct CallbackWriterImpl {
+    buf: String,
+}
 
 impl Write for CallbackWriterImpl {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let text = String::from_utf8_lossy(buf);
-        eprint!("{text}");
-        let trimmed = text.trim_end();
-        if !trimmed.is_empty() {
-            let level = level_from_line(trimmed);
-            push(level, trimmed.to_string());
-            if let Some(cb) = CALLBACK.get() {
-                cb(level, trimmed);
-            }
+        self.buf.push_str(&String::from_utf8_lossy(buf));
+        while let Some(pos) = self.buf.find('\n') {
+            let line: String = self.buf.drain(..=pos).collect();
+            emit_line(line.trim_end());
         }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl Drop for CallbackWriterImpl {
+    fn drop(&mut self) {
+        emit_line(self.buf.trim_end());
+    }
+}
+
+fn emit_line(line: &str) {
+    if line.is_empty() {
+        return;
+    }
+    eprintln!("{line}");
+    let level = level_from_line(line);
+    push(level, line.to_string());
+    if let Some(cb) = CALLBACK.get() {
+        cb(level, line);
     }
 }
 
