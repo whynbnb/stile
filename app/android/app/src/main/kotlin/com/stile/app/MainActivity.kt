@@ -29,8 +29,10 @@ class MainActivity : FlutterActivity() {
                     requestStart(result, config, ipv6, mtu)
                 }
                 "stop" -> {
-                    StileVpnService.stop(this)
-                    result.success(null)
+                    Thread({
+                        StileVpnService.stop(this)
+                        runOnUiThread { result.success(null) }
+                    }, "stile-engine-stop").start()
                 }
                 "status" -> result.success(StileVpnService.status())
                 "logs" -> result.success(StileVpnService.logs())

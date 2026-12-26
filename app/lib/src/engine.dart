@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -28,11 +29,17 @@ class DesktopEngine implements StileEngine {
   String get version => _ffi.version;
 
   @override
-  Future<StartResult> start(AppSettings settings) async =>
-      _decodeStart(_ffi.start(settings.encode()));
+  Future<StartResult> start(AppSettings settings) async {
+    final encoded = settings.encode();
+    // Keep the UI isolate responsive while TUN/routes/proxy resolution run.
+    final raw = await Isolate.run(() => StileFfi.open().start(encoded));
+    return _decodeStart(raw);
+  }
 
   @override
-  Future<void> stop() async => _ffi.stop();
+  Future<void> stop() async {
+    await Isolate.run(() => StileFfi.open().stop());
+  }
 
   @override
   Future<EngineStatus> status() async => _decodeStatus(_ffi.status());
@@ -73,17 +80,35 @@ class AndroidEngine implements StileEngine {
       }
     }
 
-    final res = await _channel.invokeMethod<String>('start', {
-      // Android's VpnService owns the routing table.
-      'config': jsonEncode(config),
-      'ipv6': settings.ipv6,
-      'mtu': settings.mtu,
-    });
+    String? res;
+    try {
+      res = await _channel.invokeMethod<String>('start', {
+        // Android's VpnService owns the routing table.
+        'config': jsonEncode(config),
+        'ipv6': settings.ipv6,
+        'mtu': settings.mtu,
+      }).timeout(const Duration(seconds: 25));
+    } on TimeoutException {
+      res = jsonEncode({
+        'ok': false,
+        'error': 'timed out waiting for the VPN service',
+      });
+    } catch (e) {
+      res = jsonEncode({'ok': false, 'error': '$e'});
+    }
     return _decodeStart(res ?? '{}');
   }
 
   @override
-  Future<void> stop() async => _channel.invokeMethod<void>('stop');
+  Future<void> stop() async {
+    try {
+      await _channel
+          .invokeMethod<void>('stop')
+          .timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      // The service may already have been torn down by the system.
+    }
+  }
 
   @override
   Future<EngineStatus> status() async {

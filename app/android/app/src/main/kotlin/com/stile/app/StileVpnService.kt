@@ -37,7 +37,16 @@ class StileVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopTunnel()
-            else -> startTunnel(intent)
+            else -> {
+                try {
+                    startTunnel(intent)
+                } catch (t: Throwable) {
+                    // Always report startup failures so the Flutter side does
+                    // not stay stuck waiting for a result.
+                    deliver(errorJson(t.message ?: t.toString()))
+                    stopTunnel()
+                }
+            }
         }
         return START_STICKY
     }
@@ -187,9 +196,13 @@ class StileVpnService : VpnService() {
         fun logs(): String = instance?.nativeDrainLogs() ?: "[]"
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, StileVpnService::class.java).setAction(ACTION_STOP)
-            )
+            try {
+                context.startService(
+                    Intent(context, StileVpnService::class.java).setAction(ACTION_STOP)
+                )
+            } catch (_: Throwable) {
+                // Service may already be stopped or restricted by the OS.
+            }
             // Also stop immediately in-process for a snappy UI.
             instance?.stopTunnel()
         }
