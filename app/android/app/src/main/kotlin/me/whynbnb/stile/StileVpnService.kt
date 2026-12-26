@@ -1,4 +1,4 @@
-package com.stile.app
+package me.whynbnb.stile
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -179,8 +179,8 @@ class StileVpnService : VpnService() {
     }
 
     companion object {
-        const val ACTION_START = "com.stile.app.action.START"
-        const val ACTION_STOP = "com.stile.app.action.STOP"
+        const val ACTION_START = "me.whynbnb.stile.action.START"
+        const val ACTION_STOP = "me.whynbnb.stile.action.STOP"
         private const val CHANNEL_ID = "stile"
         private const val NOTIFICATION_ID = 0x5711
 

@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.stile" "\0"
-            VALUE "FileDescription", "stile" "\0"
+            VALUE "CompanyName", "whynbnb" "\0"
+            VALUE "FileDescription", "Stile" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "stile" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.stile. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 whynbnb. All rights reserved." "\0"
             VALUE "OriginalFilename", "stile.exe" "\0"
-            VALUE "ProductName", "stile" "\0"
+            VALUE "ProductName", "Stile" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

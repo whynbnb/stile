@@ -57,7 +57,7 @@ extern "C" fn protect_fd(fd: i32) -> i32 {
 
 /// `external fun nativeStart(configJson: String, tunFd: Int): String`
 #[no_mangle]
-pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStart(
+pub extern "system" fn Java_me_whynbnb_stile_StileVpnService_nativeStart(
     mut env: JNIEnv,
     this: JObject,
     config: JString,
@@ -88,13 +88,13 @@ pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStart(
 
 /// `external fun nativeStop()`
 #[no_mangle]
-pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStop(_env: JNIEnv, _this: JObject) {
+pub extern "system" fn Java_me_whynbnb_stile_StileVpnService_nativeStop(_env: JNIEnv, _this: JObject) {
     crate::stile_stop();
 }
 
 /// `external fun nativeStatus(): String`
 #[no_mangle]
-pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStatus(
+pub extern "system" fn Java_me_whynbnb_stile_StileVpnService_nativeStatus(
     env: JNIEnv,
     _this: JObject,
 ) -> jstring {
@@ -113,7 +113,7 @@ pub extern "system" fn Java_com_stile_app_StileVpnService_nativeStatus(
 /// Returns the buffered engine logs as a JSON array. This is how the Flutter UI
 /// surfaces engine errors on Android (logcat is not always accessible).
 #[no_mangle]
-pub extern "system" fn Java_com_stile_app_StileVpnService_nativeDrainLogs(
+pub extern "system" fn Java_me_whynbnb_stile_StileVpnService_nativeDrainLogs(
     env: JNIEnv,
     _this: JObject,
 ) -> jstring {

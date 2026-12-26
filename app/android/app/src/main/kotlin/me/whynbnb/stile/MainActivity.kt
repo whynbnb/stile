@@ -1,4 +1,4 @@
-package com.stile.app
+package me.whynbnb.stile
 
 import android.app.Activity
 import android.content.Intent
