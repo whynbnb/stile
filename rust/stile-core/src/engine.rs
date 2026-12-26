@@ -25,7 +25,7 @@ use ipstack::{
     IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, IpStackUdpStream, TcpConfig,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -71,28 +71,41 @@ struct Ctx {
     resolver: Option<SocketAddr>,
     proxy_addrs: Vec<SocketAddr>,
     next_proxy: AtomicUsize,
-    relay: OnceCell<Arc<UdpRelay>>,
+    relay: AsyncMutex<Option<Arc<UdpRelay>>>,
     cancel: CancellationToken,
 }
 
 impl Ctx {
-    /// Lazily start the SOCKS5 UDP relay on first UDP flow.
+    /// Lazily start the SOCKS5 UDP relay on first UDP flow; restart it if the
+    /// previous association died.
     async fn udp_relay(&self) -> Option<Arc<UdpRelay>> {
         if self.cfg.proxy.kind != ProxyKind::Socks5 || !self.cfg.proxy.udp {
             return None;
         }
-        self.relay
-            .get_or_try_init(|| async {
-                UdpRelay::start(
-                    &self.cfg.proxy,
-                    &self.proxy_addrs,
-                    self.protect.clone(),
-                )
-                .await
-            })
-            .await
-            .ok()
-            .cloned()
+        let mut slot = self.relay.lock().await;
+        if let Some(relay) = slot.as_ref() {
+            if relay.is_alive() {
+                return Some(relay.clone());
+            }
+        }
+        match UdpRelay::start(
+            &self.cfg.proxy,
+            &self.proxy_addrs,
+            self.protect.clone(),
+            self.cancel.clone(),
+        )
+        .await
+        {
+            Ok(relay) => {
+                *slot = Some(relay.clone());
+                Some(relay)
+            }
+            Err(e) => {
+                tracing::debug!("udp relay start failed: {e:#}");
+                *slot = None;
+                None
+            }
+        }
     }
 
     /// Connect to the proxy using the addresses resolved before the tunnel came
@@ -118,15 +131,19 @@ impl Ctx {
     }
 
     /// Map a destination socket address to a proxy target, unwrapping fake IPs.
-    fn target_for(&self, peer: SocketAddr) -> Target {
+    /// Returns `None` when the destination is a fake address whose mapping has
+    /// expired or been evicted.
+    fn target_for(&self, peer: SocketAddr) -> Option<Target> {
         if let Some(fake) = &self.fakeip {
             if fake.contains(peer.ip()) {
                 if let Some(domain) = fake.domain_of(peer.ip()) {
-                    return Target::Domain(domain, peer.port());
+                    return Some(Target::Domain(domain, peer.port()));
                 }
+                tracing::debug!("fake-IP {peer} has no live mapping; dropping flow");
+                return None;
             }
         }
-        Target::Ip(peer)
+        Some(Target::Ip(peer))
     }
 }
 
@@ -196,7 +213,7 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
         resolver: ctx_resolver,
         proxy_addrs,
         next_proxy: AtomicUsize::new(0),
-        relay: OnceCell::new(),
+        relay: AsyncMutex::new(None),
         cancel: cancel.clone(),
     });
 
@@ -298,7 +315,9 @@ async fn handle_tcp_inner(ctx: &Ctx, client: IpStackTcpStream, peer: SocketAddr)
         return dns_over_tcp(ctx, client).await;
     }
 
-    let target = ctx.target_for(peer);
+    let Some(target) = ctx.target_for(peer) else {
+        return Ok(());
+    };
     let upstream = ctx
         .connect_proxy(&target)
         .await
@@ -327,8 +346,10 @@ async fn handle_udp(ctx: Arc<Ctx>, stream: IpStackUdpStream) {
     ctx.stats.udp_sessions_total.fetch_add(1, Relaxed);
     let result = if peer.port() == 53 && ctx.cfg.dns.mode != DnsMode::Disabled {
         dns_over_udp(&ctx, stream).await
+    } else if let Some(target) = ctx.target_for(peer) {
+        forward_udp(&ctx, stream, target).await
     } else {
-        forward_udp(&ctx, stream, peer).await
+        Ok(())
     };
     if let Err(e) = result {
         tracing::debug!("udp {peer}: {e:#}");
@@ -336,14 +357,14 @@ async fn handle_udp(ctx: Arc<Ctx>, stream: IpStackUdpStream) {
     ctx.stats.active_udp.fetch_sub(1, Relaxed);
 }
 
-async fn forward_udp(ctx: &Ctx, stream: IpStackUdpStream, peer: SocketAddr) -> Result<()> {
+async fn forward_udp(ctx: &Ctx, stream: IpStackUdpStream, target: Target) -> Result<()> {
     let Some(relay) = ctx.udp_relay().await else {
-        tracing::debug!("udp {peer}: dropped (no UDP support through this proxy)");
+        tracing::debug!("udp {target:?}: dropped (no UDP support through this proxy)");
         return Ok(());
     };
 
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let mut rx = relay.register(peer);
+    let (route_id, mut rx) = relay.register(target);
     let mut buf = vec![0u8; 65535];
 
     let result: Result<()> = loop {
@@ -354,7 +375,7 @@ async fn forward_udp(ctx: &Ctx, stream: IpStackUdpStream, peer: SocketAddr) -> R
                     Ok(0) => break Ok(()),
                     Ok(n) => {
                         ctx.stats.rx_bytes.fetch_add(n as u64, Relaxed);
-                        if let Err(e) = relay.send(peer, &buf[..n]).await {
+                        if let Err(e) = relay.send(route_id, &buf[..n]).await {
                             break Err(e);
                         }
                     }
@@ -374,7 +395,7 @@ async fn forward_udp(ctx: &Ctx, stream: IpStackUdpStream, peer: SocketAddr) -> R
             }
         }
     };
-    relay.unregister(peer);
+    relay.unregister(route_id);
     result
 }
 
