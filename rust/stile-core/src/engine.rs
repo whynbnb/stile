@@ -469,17 +469,32 @@ async fn answer_dns(ctx: &Ctx, query: &[u8]) -> Option<Vec<u8>> {
             let fake = ctx.fakeip.as_ref()?;
             let ip = fake.alloc(&q.name, false);
             tracing::trace!("dns {} A -> {ip}", q.name);
-            return Some(dns::build_response(query, &q, &[ip]));
+            return Some(dns::build_response(
+                query,
+                &q,
+                &[ip],
+                ctx.cfg.dns.fake_ip_ttl,
+            ));
         }
         if is_in && q.qtype == dns::TYPE_AAAA {
             if ctx.cfg.tun.enable_ipv6 {
                 let fake = ctx.fakeip.as_ref()?;
                 let ip = fake.alloc(&q.name, true);
                 tracing::trace!("dns {} AAAA -> {ip}", q.name);
-                return Some(dns::build_response(query, &q, &[ip]));
+                return Some(dns::build_response(
+                    query,
+                    &q,
+                    &[ip],
+                    ctx.cfg.dns.fake_ip_ttl,
+                ));
             }
             // IPv6 is explicitly disabled -> NODATA so clients fall back to A.
-            return Some(dns::build_response(query, &q, &[]));
+            return Some(dns::build_response(
+                query,
+                &q,
+                &[],
+                ctx.cfg.dns.fake_ip_ttl,
+            ));
         }
     }
 

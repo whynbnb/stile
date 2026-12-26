@@ -43,11 +43,11 @@ pub fn parse_query(buf: &[u8]) -> Option<Query> {
     let id = u16::from_be_bytes([buf[0], buf[1]]);
     let flags = u16::from_be_bytes([buf[2], buf[3]]);
     let qdcount = u16::from_be_bytes([buf[4], buf[5]]);
-    if qdcount < 1 {
+    if qdcount != 1 {
         return None;
     }
-    // Ignore responses and non-standard opcodes.
-    if flags & FLAG_QR != 0 {
+    // Ignore responses and non-standard opcodes (opcode is bits 11..14).
+    if flags & FLAG_QR != 0 || flags & 0x7800 != 0 {
         return None;
     }
     let (name, off) = parse_name(buf, HEADER_LEN)?;
@@ -121,7 +121,7 @@ fn parse_name(buf: &[u8], mut off: usize) -> Option<(String, usize)> {
 }
 
 /// Build a DNS response echoing `query`'s question and carrying `answers`.
-pub fn build_response(query: &[u8], q: &Query, answers: &[IpAddr]) -> Vec<u8> {
+pub fn build_response(query: &[u8], q: &Query, answers: &[IpAddr], ttl: u32) -> Vec<u8> {
     let mut out =
         Vec::with_capacity(HEADER_LEN + (q.question_end - HEADER_LEN) + answers.len() * 16);
     out.extend_from_slice(&q.id.to_be_bytes());
@@ -142,7 +142,7 @@ pub fn build_response(query: &[u8], q: &Query, answers: &[IpAddr]) -> Vec<u8> {
         };
         out.extend_from_slice(&qtype.to_be_bytes());
         out.extend_from_slice(&CLASS_IN.to_be_bytes());
-        out.extend_from_slice(&60u32.to_be_bytes());
+        out.extend_from_slice(&ttl.to_be_bytes());
         out.extend_from_slice(&rdlen.to_be_bytes());
         out.extend_from_slice(&rdata);
     }
@@ -200,7 +200,12 @@ mod tests {
     fn builds_a_record() {
         let raw = query_for("example.com", TYPE_A);
         let q = parse_query(&raw).unwrap();
-        let resp = build_response(&raw, &q, &[IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))]);
+        let resp = build_response(
+            &raw,
+            &q,
+            &[IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))],
+            600,
+        );
         assert_eq!(resp[0..2], [0x12, 0x34]);
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1); // ancount
                                                                // answer rdata is the last 4 bytes

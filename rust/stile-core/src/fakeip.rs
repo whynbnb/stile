@@ -62,9 +62,22 @@ impl FakeIp {
         }
     }
 
-    /// Reverse lookup: fake address -> domain.
+    /// Reverse lookup: fake address -> domain. Expired entries are removed
+    /// eagerly so stale addresses do not linger forever.
     pub fn domain_of(&self, ip: IpAddr) -> Option<String> {
-        let g = self.inner.lock().ok()?;
+        let mut g = self.inner.lock().ok()?;
+        let expired = g
+            .forward
+            .get(&ip)
+            .map(|e| e.at.elapsed() > self.ttl)
+            .unwrap_or(false);
+        if expired {
+            if let Some(e) = g.forward.remove(&ip) {
+                let family = if ip.is_ipv6() { "6" } else { "4" };
+                g.reverse.remove(&format!("{family}|{}", e.domain));
+            }
+            return None;
+        }
         g.forward.get(&ip).map(|e| e.domain.clone())
     }
 
@@ -80,8 +93,12 @@ impl FakeIp {
         // Opportunistic eviction keeps the map bounded without a background task.
         g.evict(self.ttl, self.max);
 
-        if let Some(ip) = g.reverse.get(&key) {
-            return *ip;
+        if let Some(ip) = g.reverse.get(&key).copied() {
+            // Refresh the timestamp so an actively used mapping is not evicted.
+            if let Some(entry) = g.forward.get_mut(&ip) {
+                entry.at = Instant::now();
+            }
+            return ip;
         }
 
         let ip = if want_v6 {
@@ -111,17 +128,22 @@ impl FakeIp {
             g.next_v4 = g.next_v4.wrapping_add(1);
             return IpAddr::V4(Ipv4Addr::from(c));
         }
-        let mut c = base.wrapping_add(g.next_v4);
-        if c <= base || c >= broadcast {
-            c = base + 1;
-            g.next_v4 = 2;
-        } else {
-            g.next_v4 = g.next_v4.wrapping_add(1);
-            if g.next_v4 >= span {
-                g.next_v4 = 1;
+        let usable = span - 1; // exclude network and broadcast
+        for _ in 0..usable {
+            let offset = if g.next_v4 == 0 || g.next_v4 >= span {
+                1
+            } else {
+                g.next_v4
+            };
+            g.next_v4 = if offset + 1 >= span { 1 } else { offset + 1 };
+            let c = base.wrapping_add(offset);
+            let ip = IpAddr::V4(Ipv4Addr::from(c));
+            if !g.forward.contains_key(&ip) {
+                return ip;
             }
         }
-        IpAddr::V4(Ipv4Addr::from(c))
+        // Pool exhausted; caller will evict on the next allocation.
+        IpAddr::V4(Ipv4Addr::from(base + 1))
     }
 
     fn next_v6(&self, g: &mut Inner) -> IpAddr {
@@ -133,17 +155,21 @@ impl FakeIp {
             g.next_v6 = g.next_v6.wrapping_add(1);
             return IpAddr::V6(Ipv6Addr::from(c));
         }
-        let mut c = base.wrapping_add(g.next_v6);
-        if c <= base || c >= broadcast {
-            c = base + 1;
-            g.next_v6 = 2;
-        } else {
-            g.next_v6 = g.next_v6.wrapping_add(1);
-            if g.next_v6 >= span {
-                g.next_v6 = 1;
+        let usable = span - 1;
+        for _ in 0..usable {
+            let offset = if g.next_v6 == 0 || g.next_v6 >= span {
+                1
+            } else {
+                g.next_v6
+            };
+            g.next_v6 = if offset + 1 >= span { 1 } else { offset + 1 };
+            let c = base.wrapping_add(offset);
+            let ip = IpAddr::V6(Ipv6Addr::from(c));
+            if !g.forward.contains_key(&ip) {
+                return ip;
             }
         }
-        IpAddr::V6(Ipv6Addr::from(c))
+        IpAddr::V6(Ipv6Addr::from(base + 1))
     }
 }
 
