@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -50,13 +50,23 @@ impl UdpRelay {
         let mut last_err = None;
         let mut chosen = None;
         for addr in proxy_addrs {
-            match socks5::udp_associate_to(*addr, proxy, protect.as_ref()).await {
-                Ok((control, relay_addr)) => {
+            match tokio::time::timeout(
+                Duration::from_secs(15),
+                socks5::udp_associate_to(*addr, proxy, protect.as_ref()),
+            )
+            .await
+            {
+                Ok(Ok((control, relay_addr))) => {
                     chosen = Some((*addr, control, relay_addr));
                     break;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::debug!("udp relay: UDP ASSOCIATE to {addr} failed: {e:#}");
+                    last_err = Some(e);
+                }
+                Err(_) => {
+                    let e = anyhow::anyhow!("UDP ASSOCIATE to {addr} timed out");
+                    tracing::debug!("{e:#}");
                     last_err = Some(e);
                 }
             }

@@ -40,6 +40,10 @@ use crate::tun;
 
 /// Hard cap on concurrent sessions to bound memory under a SYN flood.
 const MAX_SESSIONS: usize = 4096;
+/// Upper bound for connecting to the proxy and completing its handshake.
+const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Upper bound for a remote DNS-over-TCP exchange through the proxy.
+const DNS_FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Options that only the embedding application can supply.
 pub struct EngineOptions {
@@ -119,10 +123,20 @@ impl Ctx {
         let mut last_err = None;
         for i in 0..len {
             let addr = self.proxy_addrs[(start + i) % len];
-            match proxy::connect_to(addr, &self.cfg.proxy, target, self.protect.as_ref()).await {
-                Ok(stream) => return Ok(stream),
-                Err(e) => {
+            match tokio::time::timeout(
+                PROXY_CONNECT_TIMEOUT,
+                proxy::connect_to(addr, &self.cfg.proxy, target, self.protect.as_ref()),
+            )
+            .await
+            {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(e)) => {
                     tracing::debug!("proxy connect via {addr} failed: {e:#}");
+                    last_err = Some(e);
+                }
+                Err(_) => {
+                    let e = anyhow::anyhow!("proxy connect via {addr} timed out");
+                    tracing::debug!("{e:#}");
                     last_err = Some(e);
                 }
             }
@@ -471,10 +485,14 @@ async fn answer_dns(ctx: &Ctx, query: &[u8]) -> Option<Vec<u8>> {
 
     // Everything else (MX, TXT, SVCB, A in tunnel mode, ...) is resolved
     // remotely through the proxy.
-    match forward_dns(ctx, query).await {
-        Ok(resp) => Some(resp),
-        Err(e) => {
+    match tokio::time::timeout(DNS_FORWARD_TIMEOUT, forward_dns(ctx, query)).await {
+        Ok(Ok(resp)) => Some(resp),
+        Ok(Err(e)) => {
             tracing::debug!("dns forward for {} failed: {e:#}", q.name);
+            Some(dns::build_error(query, &q, dns::RCODE_SERVFAIL))
+        }
+        Err(_) => {
+            tracing::debug!("dns forward for {} timed out", q.name);
             Some(dns::build_error(query, &q, dns::RCODE_SERVFAIL))
         }
     }
