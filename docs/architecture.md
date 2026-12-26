@@ -64,8 +64,10 @@ and therefore do not leak — they simply use their own remote resolver.
 
 ### 3. Route loops
 
-The proxy's hostname is resolved **before** the tunnel is brought up, and the
-resulting addresses are installed as **bypass routes via the original gateway**.
+The proxy's hostname is resolved **before** the tunnel is brought up (via the
+host resolver; configure a literal IP to avoid sending the proxy hostname to
+local DNS), cached for all later connections, and the resulting addresses are
+installed as **bypass routes via the original gateway**.
 The engine then adds `0.0.0.0/1` + `128.0.0.0/1` (and `::/1` + `8000::/1` when
 IPv6 is on) pointing at the TUN device. Two `/1` routes override the default
 route *without deleting it*, which makes teardown exact and safe.
