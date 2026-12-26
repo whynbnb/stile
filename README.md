@@ -2,9 +2,7 @@
 
 # Stile
 
-> Vibe Coding而成（DeepSeek V4.1 Flash 1214 / OpenCode / HITL）  
-> Build · hub/deepseek-flash mg · high  
-> GPLv3 开源
+> Vibe Coded with (DeepSeek V4.1 Flash 1214 / OpenCode / HITL)
 
 English | [简体中文](README.zh-CN.md)
 
