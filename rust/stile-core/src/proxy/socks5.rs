@@ -36,7 +36,7 @@ pub async fn connect_to(
 
     let mut req = Vec::with_capacity(32);
     req.extend_from_slice(&[VER, CMD_CONNECT, 0x00]);
-    encode_target(&mut req, target);
+    encode_target(&mut req, target)?;
     stream.write_all(&req).await?;
 
     let (rep, _bind) = read_reply(&mut stream).await?;
@@ -131,7 +131,7 @@ async fn userpass_auth(stream: &mut TcpStream, proxy: &ProxyConfig) -> Result<()
     Ok(())
 }
 
-pub fn encode_target(buf: &mut Vec<u8>, target: &Target) {
+pub fn encode_target(buf: &mut Vec<u8>, target: &Target) -> Result<()> {
     match target {
         Target::Ip(SocketAddr::V4(a)) => {
             buf.push(ATYP_IPV4);
@@ -145,12 +145,16 @@ pub fn encode_target(buf: &mut Vec<u8>, target: &Target) {
         }
         Target::Domain(domain, port) => {
             let d = domain.as_bytes();
+            if d.len() > 255 {
+                bail!("socks5: domain name exceeds 255 bytes");
+            }
             buf.push(ATYP_DOMAIN);
-            buf.push(d.len().min(255) as u8);
-            buf.extend_from_slice(&d[..d.len().min(255)]);
+            buf.push(d.len() as u8);
+            buf.extend_from_slice(d);
             buf.extend_from_slice(&port.to_be_bytes());
         }
     }
+    Ok(())
 }
 
 /// Address returned by a SOCKS5 reply. Domain names are kept verbatim so the

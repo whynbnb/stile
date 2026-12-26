@@ -204,7 +204,7 @@ impl UdpRelay {
             route.last_active = Instant::now();
             route.target.clone()
         };
-        encode_header(&mut buf, &target);
+        encode_header(&mut buf, &target)?;
         buf.extend_from_slice(data);
         self.socket
             .send(&buf)
@@ -275,9 +275,9 @@ fn dispatch_reply(routes: &Routes, src: SocketAddr, payload: Vec<u8>) {
     }
 }
 
-fn encode_header(buf: &mut Vec<u8>, target: &Target) {
+fn encode_header(buf: &mut Vec<u8>, target: &Target) -> Result<()> {
     buf.extend_from_slice(&[0x00, 0x00, 0x00]); // RSV + FRAG
-    socks5::encode_target(buf, target);
+    socks5::encode_target(buf, target)
 }
 
 /// Parse `RSV(2) FRAG(1) ATYP ADDR PORT` and return the source plus the payload offset.
@@ -340,7 +340,7 @@ fn parse_header(buf: &[u8]) -> Option<(SocketAddr, usize)> {
 /// Build a datagram (used by tests).
 pub fn build_datagram(addr: SocketAddr, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(payload.len() + 22);
-    encode_header(&mut buf, &Target::Ip(addr));
+    encode_header(&mut buf, &Target::Ip(addr)).expect("valid target");
     buf.extend_from_slice(payload);
     buf
 }
@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn encodes_domain_target() {
         let mut buf = Vec::new();
-        encode_header(&mut buf, &Target::Domain("example.com".into(), 443));
+        encode_header(&mut buf, &Target::Domain("example.com".into(), 443)).unwrap();
         assert_eq!(&buf[..5], &[0, 0, 0, ATYP_DOMAIN, 11]);
         assert_eq!(&buf[5..16], b"example.com");
         assert_eq!(&buf[16..18], &443u16.to_be_bytes());
