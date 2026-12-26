@@ -13,23 +13,37 @@ use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::sys::{jint, jstring};
 use jni::{JNIEnv, JavaVM};
 use std::ffi::{CStr, CString};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 static VM: OnceLock<JavaVM> = OnceLock::new();
-static SERVICE: OnceLock<GlobalRef> = OnceLock::new();
+/// The active service instance. Must be replaceable: Android may destroy and
+/// recreate the VpnService between sessions, and `protect` must target the
+/// current instance.
+static SERVICE: RwLock<Option<GlobalRef>> = RwLock::new(None);
 
 fn install(vm: JavaVM, service: GlobalRef) {
     let _ = VM.set(vm);
-    let _ = SERVICE.set(service);
+    {
+        let mut slot = SERVICE.write().unwrap_or_else(|p| p.into_inner());
+        // Dropping the old GlobalRef releases its JNI global reference.
+        *slot = Some(service);
+    }
     crate::stile_set_protect_callback(Some(protect_fd));
 }
 
 /// `VpnService.protect(fd)` invoked from the Rust networking threads.
 extern "C" fn protect_fd(fd: i32) -> i32 {
-    let (Some(vm), Some(service)) = (VM.get(), SERVICE.get()) else {
+    let Some(vm) = VM.get() else {
         return 0;
     };
     let Ok(mut env) = vm.attach_current_thread() else {
+        return 0;
+    };
+    let service = match SERVICE.read() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let Some(service) = service.as_ref() else {
         return 0;
     };
     match env.call_method(service, "protect", "(I)Z", &[JValue::Int(fd)]) {
