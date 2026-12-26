@@ -27,13 +27,37 @@ COPY=0
 for arg in "$@"; do [[ "$arg" == "--copy" ]] && COPY=1; done
 
 echo "==> building stile-ffi ($PROFILE)"
-cargo build -p stile-ffi "${CARGO_FLAGS[@]}" --manifest-path "$RUST_DIR/Cargo.toml"
-
 case "$(uname -s)" in
-  Darwin) LIB="libstile.dylib" ;;
-  Linux)  LIB="libstile.so" ;;
-  *)      LIB="stile.dll" ;;
+  Darwin)
+    LIB="libstile.dylib"
+    # Build a universal dylib to match Flutter's universal macOS runner when
+    # both Apple targets are installed.
+    if rustup target list --installed | grep -qx 'aarch64-apple-darwin' &&
+       rustup target list --installed | grep -qx 'x86_64-apple-darwin' &&
+       command -v lipo >/dev/null 2>&1; then
+      cargo build -p stile-ffi "${CARGO_FLAGS[@]}" \
+        --target aarch64-apple-darwin --manifest-path "$RUST_DIR/Cargo.toml"
+      cargo build -p stile-ffi "${CARGO_FLAGS[@]}" \
+        --target x86_64-apple-darwin --manifest-path "$RUST_DIR/Cargo.toml"
+      mkdir -p "$RUST_DIR/target/$PROFILE"
+      lipo -create \
+        "$RUST_DIR/target/aarch64-apple-darwin/$PROFILE/libstile.dylib" \
+        "$RUST_DIR/target/x86_64-apple-darwin/$PROFILE/libstile.dylib" \
+        -output "$RUST_DIR/target/$PROFILE/libstile.dylib"
+    else
+      cargo build -p stile-ffi "${CARGO_FLAGS[@]}" --manifest-path "$RUST_DIR/Cargo.toml"
+    fi
+    ;;
+  Linux)
+    LIB="libstile.so"
+    cargo build -p stile-ffi "${CARGO_FLAGS[@]}" --manifest-path "$RUST_DIR/Cargo.toml"
+    ;;
+  *)
+    LIB="stile.dll"
+    cargo build -p stile-ffi "${CARGO_FLAGS[@]}" --manifest-path "$RUST_DIR/Cargo.toml"
+    ;;
 esac
+
 SRC="$RUST_DIR/target/$PROFILE/$LIB"
 echo "==> built $SRC"
 
