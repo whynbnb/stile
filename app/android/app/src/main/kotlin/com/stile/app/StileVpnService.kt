@@ -44,7 +44,6 @@ class StileVpnService : VpnService() {
 
     private fun startTunnel(intent: Intent?) {
         val config = intent?.getStringExtra("config") ?: "{}"
-        val ipv6 = intent?.getBooleanExtra("ipv6", false) ?: false
         val mtu = intent?.getIntExtra("mtu", 1400) ?: 1400
 
         postForegroundNotification()
@@ -59,11 +58,11 @@ class StileVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addDnsServer("10.0.0.1")
             .setBlocking(false)
-        if (ipv6) {
-            builder.addAddress("fd00::2", 128)
-            builder.addRoute("::", 0)
-            builder.addDnsServer("fd00::1")
-        }
+        // Always claim IPv6 so traffic cannot leak over the physical network.
+        // When IPv6 is disabled, the Rust engine drops these flows.
+        builder.addAddress("fd00::2", 128)
+        builder.addRoute("::", 0)
+        builder.addDnsServer("fd00::1")
         // Belt and braces: make sure the app's own traffic never enters the
         // tunnel, even if VpnService.protect() were unavailable.
         try {

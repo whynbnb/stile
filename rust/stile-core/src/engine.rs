@@ -251,9 +251,13 @@ pub async fn run(mut cfg: Config, cancel: CancellationToken, opts: EngineOptions
 // ---------------------------------------------------------------------------
 
 async fn handle_tcp(ctx: Arc<Ctx>, stream: IpStackTcpStream) {
+    let peer = stream.peer_addr();
+    if peer.is_ipv6() && !ctx.cfg.tun.enable_ipv6 {
+        tracing::trace!("dropping IPv6 TCP flow to {peer} (IPv6 disabled)");
+        return;
+    }
     ctx.stats.active_tcp.fetch_add(1, Relaxed);
     ctx.stats.tcp_connections_total.fetch_add(1, Relaxed);
-    let peer = stream.peer_addr();
     if let Err(e) = handle_tcp_inner(&ctx, stream, peer).await {
         tracing::debug!("tcp {peer}: {e:#}");
     }
@@ -284,9 +288,13 @@ async fn handle_tcp_inner(ctx: &Ctx, client: IpStackTcpStream, peer: SocketAddr)
 // ---------------------------------------------------------------------------
 
 async fn handle_udp(ctx: Arc<Ctx>, stream: IpStackUdpStream) {
+    let peer = stream.peer_addr();
+    if peer.is_ipv6() && !ctx.cfg.tun.enable_ipv6 {
+        tracing::trace!("dropping IPv6 UDP flow to {peer} (IPv6 disabled)");
+        return;
+    }
     ctx.stats.active_udp.fetch_add(1, Relaxed);
     ctx.stats.udp_sessions_total.fetch_add(1, Relaxed);
-    let peer = stream.peer_addr();
     let result = if peer.port() == 53 && ctx.cfg.dns.mode != DnsMode::Disabled {
         dns_over_udp(&ctx, stream).await
     } else {

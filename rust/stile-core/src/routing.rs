@@ -164,14 +164,20 @@ mod imp {
                 &v(&["-n", "delete", "-net", net]),
             )?;
         }
-        if enable_ipv6 {
-            for net in ["::/1", "8000::/1"] {
-                guard.add(
-                    "route",
-                    &v(&["-n", "add", "-inet6", "-net", net, "-interface", tun_name]),
-                    "route",
-                    &v(&["-n", "delete", "-inet6", "-net", net]),
-                )?;
+        // Always capture IPv6 into the TUN. When IPv6 is disabled this acts as
+        // a blackhole, preventing IPv6 traffic from leaking around the tunnel.
+        for net in ["::/1", "8000::/1"] {
+            let res = guard.add(
+                "route",
+                &v(&["-n", "add", "-inet6", "-net", net, "-interface", tun_name]),
+                "route",
+                &v(&["-n", "delete", "-inet6", "-net", net]),
+            );
+            if let Err(e) = res {
+                if enable_ipv6 {
+                    return Err(e);
+                }
+                tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
             }
         }
         Ok(())
@@ -261,14 +267,20 @@ mod imp {
                 &v(&["route", "del", net]),
             )?;
         }
-        if enable_ipv6 {
-            for net in ["::/1", "8000::/1"] {
-                guard.add(
-                    "ip",
-                    &v(&["-6", "route", "add", net, "dev", tun_name]),
-                    "ip",
-                    &v(&["-6", "route", "del", net]),
-                )?;
+        // Always capture IPv6 into the TUN. When IPv6 is disabled this acts as
+        // a blackhole, preventing IPv6 traffic from leaking around the tunnel.
+        for net in ["::/1", "8000::/1"] {
+            let res = guard.add(
+                "ip",
+                &v(&["-6", "route", "add", net, "dev", tun_name]),
+                "ip",
+                &v(&["-6", "route", "del", net]),
+            );
+            if let Err(e) = res {
+                if enable_ipv6 {
+                    return Err(e);
+                }
+                tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
             }
         }
         Ok(())
@@ -400,28 +412,34 @@ mod imp {
             "route",
             &v(&["delete", "128.0.0.0", "mask", "128.0.0.0"]),
         )?;
-        if enable_ipv6 {
-            for net in ["::/1", "8000::/1"] {
-                guard.add(
-                    "netsh",
-                    &v(&[
-                        "interface",
-                        "ipv6",
-                        "add",
-                        "route",
-                        net,
-                        &format!("interface={idx}"),
-                    ]),
-                    "netsh",
-                    &v(&[
-                        "interface",
-                        "ipv6",
-                        "delete",
-                        "route",
-                        net,
-                        &format!("interface={idx}"),
-                    ]),
-                )?;
+        // Always capture IPv6 into the TUN. When IPv6 is disabled this acts as
+        // a blackhole, preventing IPv6 traffic from leaking around the tunnel.
+        for net in ["::/1", "8000::/1"] {
+            let res = guard.add(
+                "netsh",
+                &v(&[
+                    "interface",
+                    "ipv6",
+                    "add",
+                    "route",
+                    net,
+                    &format!("interface={idx}"),
+                ]),
+                "netsh",
+                &v(&[
+                    "interface",
+                    "ipv6",
+                    "delete",
+                    "route",
+                    net,
+                    &format!("interface={idx}"),
+                ]),
+            );
+            if let Err(e) = res {
+                if enable_ipv6 {
+                    return Err(e);
+                }
+                tracing::debug!("cannot install IPv6 blackhole route {net}: {e:#}");
             }
         }
         Ok(())
