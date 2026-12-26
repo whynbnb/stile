@@ -1,5 +1,7 @@
 # Stile architecture
 
+English | [简体中文](../zh-CN/architecture.md)
+
 ## Packet path
 
 ```
