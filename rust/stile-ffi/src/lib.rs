@@ -81,9 +81,25 @@ pub extern "C" fn stile_start(config_json: *const c_char, tun_fd: i32) -> *mut c
 #[no_mangle]
 pub extern "C" fn stile_stop() {
     let mut slot = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(running) = slot.take() {
+    if let Some(mut running) = slot.take() {
         running.cancel.cancel();
-        running.handle.abort();
+        let Some(rt) = RUNTIME.get() else {
+            running.handle.abort();
+            return;
+        };
+        // Wait for the engine future to run its teardown (RouteGuard drop and
+        // TUN close) before reporting that stopping is complete.
+        let completed = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), &mut running.handle)
+                .await
+                .is_ok()
+        });
+        if !completed {
+            running.handle.abort();
+            let _ = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(1), &mut running.handle).await
+            });
+        }
     }
 }
 
@@ -176,10 +192,12 @@ fn start_inner(config_json: *const c_char, tun_fd: i32) -> *mut c_char {
         }
         Ok(Err(_)) => {
             cancel.cancel();
+            handle.abort();
             json_err("engine exited before the tunnel came up (check privileges and proxy address)")
         }
         Err(_) => {
             cancel.cancel();
+            handle.abort();
             json_err("timed out waiting for the TUN device")
         }
     }
