@@ -293,6 +293,7 @@ class _HomePageState extends State<HomePage> {
             Text(l.tunnel, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
             DropdownButtonFormField<DnsMode>(
+              key: ValueKey(s.dnsMode),
               initialValue: s.dnsMode,
               decoration: InputDecoration(labelText: l.dnsMode),
               items: DnsMode.values
