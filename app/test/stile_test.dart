@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stile/src/app_preferences.dart';
 import 'package:stile/src/localization.dart';
 import 'package:stile/src/models.dart';
 import 'package:stile/src/ui/about_page.dart';
+import 'package:stile/src/ui/settings_page.dart';
 
 void main() {
   test('settings serialise to the engine JSON schema', () {
@@ -103,5 +105,40 @@ void main() {
 
     expect(find.text('关于 Stile'), findsOneWidget);
     expect(find.textContaining('GPLv3'), findsWidgets);
+  });
+
+  testWidgets('about and settings use wide layout in landscape', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: const [
+        AppStringsDelegate(),
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: const AboutPage(engineVersion: '1.0.0'),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(AboutPage), findsOneWidget);
+
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: const [
+        AppStringsDelegate(),
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: SettingsPage(preferences: AppPreferences(), engineVersion: '1.0.0'),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('About Stile'), findsOneWidget);
   });
 }

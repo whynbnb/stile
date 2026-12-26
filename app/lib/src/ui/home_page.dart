@@ -103,19 +103,65 @@ class _HomePageState extends State<HomePage> {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _connectionCard(context, c),
-              const SizedBox(height: 12),
-              _serverCard(context, c),
-              const SizedBox(height: 12),
-              _tunnelCard(context, c),
-              const SizedBox(height: 12),
-              _statsCard(context, c),
-              const SizedBox(height: 12),
-              _logsCard(context, c),
-            ],
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 840;
+                final padding = constraints.maxWidth >= 1200 ? 24.0 : 16.0;
+                if (!wide) {
+                  return ListView(
+                    padding: EdgeInsets.all(padding),
+                    children: [
+                      _connectionCard(context, c),
+                      const SizedBox(height: 12),
+                      _serverCard(context, c),
+                      const SizedBox(height: 12),
+                      _tunnelCard(context, c),
+                      const SizedBox(height: 12),
+                      _statsCard(context, c),
+                      const SizedBox(height: 12),
+                      _logsCard(context, c),
+                    ],
+                  );
+                }
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1280),
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.all(padding),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 5,
+                            child: Column(
+                              children: [
+                                _connectionCard(context, c),
+                                const SizedBox(height: 12),
+                                _serverCard(context, c),
+                                const SizedBox(height: 12),
+                                _tunnelCard(context, c),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            flex: 4,
+                            child: Column(
+                              children: [
+                                _statsCard(context, c),
+                                const SizedBox(height: 12),
+                                _logsCard(context, c, logHeight: 360),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         );
       },
@@ -429,7 +475,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _logsCard(BuildContext context, EngineController c) {
+  Widget _logsCard(BuildContext context, EngineController c, {double logHeight = 240}) {
     final l = context.strings;
     return Card(
       child: Padding(
@@ -445,7 +491,7 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             SizedBox(
-              height: 240,
+              height: logHeight,
               child: c.logs.isEmpty
                   ? Center(child: Text(l.noLogs))
                   : ListView.builder(

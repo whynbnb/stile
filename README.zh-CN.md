@@ -29,6 +29,7 @@ apps ── OS routes ──▶ TUN ── ipstack ──▶ TCP/UDP/DNS streams
   保护所有上游 Socket。
 - 默认 MTU 1400（建议 1280–1500），支持实时流量统计、日志流以及桌面调试用
   的 `stile` CLI。
+- **响应式界面**：适配手机、平板、折叠屏与横屏设备，宽屏下自动切换为多列布局。
 
 ## 快速开始
 

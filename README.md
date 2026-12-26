@@ -31,6 +31,8 @@ apps ── OS routes ──▶ TUN ── ipstack ──▶ TCP/UDP/DNS streams
   JNI (`VpnService.protect`).
 - MTU 1400 by default (1280–1500 recommended), live traffic counters and log
   streaming, and a `stile` CLI for desktop debugging.
+- **Responsive UI** that adapts to phones, tablets, foldables and landscape
+  screens with multi-column layouts on wide displays.
 
 ## Quick start
 
