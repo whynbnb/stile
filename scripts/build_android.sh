@@ -25,11 +25,13 @@ mkdir -p "$JNI_DIR/arm64-v8a" "$JNI_DIR/armeabi-v7a" "$JNI_DIR/x86_64" "$JNI_DIR
 # 16 KB page size alignment for modern Android releases.
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 
-cargo ndk \
-  -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
-  -o "$JNI_DIR" \
-  --manifest-path "$RUST_DIR/Cargo.toml" \
-  build --release -p stile-ffi
+(
+  cd "$RUST_DIR"
+  cargo ndk \
+    -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
+    -o "$JNI_DIR" \
+    build --release -p stile-ffi
+)
 
 echo "==> Android libraries written to $JNI_DIR"
 find "$JNI_DIR" -name '*.so' -maxdepth 2 -print
