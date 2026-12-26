@@ -114,7 +114,7 @@ impl Ctx {
 
     /// Connect to the proxy using the addresses resolved before the tunnel came
     /// up, trying each in turn and rotating the start point for load spreading.
-    async fn connect_proxy(&self, target: &Target) -> Result<tokio::net::TcpStream> {
+    async fn connect_proxy(&self, target: &Target) -> Result<proxy::ProxyStream> {
         let len = self.proxy_addrs.len();
         if len == 0 {
             bail!("no proxy address available");

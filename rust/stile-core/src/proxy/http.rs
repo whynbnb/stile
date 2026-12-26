@@ -5,9 +5,8 @@
 
 use anyhow::{bail, Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
-use super::Target;
+use super::{ProxyStream, Target};
 use crate::config::ProxyConfig;
 use crate::netio::{tcp_connect, ProtectFn};
 use crate::util::{base64_encode, find_subsequence};
@@ -19,7 +18,7 @@ pub async fn connect_to(
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
-) -> Result<TcpStream> {
+) -> Result<ProxyStream> {
     let mut stream = tcp_connect(addr, protect)
         .await
         .with_context(|| format!("http proxy: connect to {addr} failed"))?;
@@ -62,5 +61,7 @@ pub async fn connect_to(
     if code != 200 {
         bail!("http proxy: CONNECT failed with status {code}");
     }
-    Ok(stream)
+    // Preserve any target payload that arrived in the same read as the header.
+    let leftover = buf[header_end..].to_vec();
+    Ok(ProxyStream::new(stream, leftover))
 }

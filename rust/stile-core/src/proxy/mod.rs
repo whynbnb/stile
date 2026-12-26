@@ -10,8 +10,10 @@ pub mod udp;
 
 use anyhow::{bail, Context, Result};
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::task::{Context as TaskContext, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::config::{ProxyConfig, ProxyKind};
@@ -70,6 +72,66 @@ pub async fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     Ok(addrs)
 }
 
+/// A proxied TCP stream. It may carry bytes that were already read while
+/// parsing a protocol handshake (for example an HTTP CONNECT response).
+pub struct ProxyStream {
+    inner: TcpStream,
+    pending: Vec<u8>,
+    offset: usize,
+}
+
+impl ProxyStream {
+    pub fn new(inner: TcpStream, pending: Vec<u8>) -> Self {
+        ProxyStream {
+            inner,
+            pending,
+            offset: 0,
+        }
+    }
+}
+
+impl AsyncRead for ProxyStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.offset < this.pending.len() {
+            let remaining = this.pending.len() - this.offset;
+            let n = remaining.min(buf.remaining());
+            if n > 0 {
+                buf.put_slice(&this.pending[this.offset..this.offset + n]);
+                this.offset += n;
+            }
+            if this.offset >= this.pending.len() {
+                this.pending.clear();
+                this.offset = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ProxyStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 /// Open a TCP stream to `target` through the proxy at an already-resolved
 /// address. The engine uses this to avoid DNS lookups once the tunnel is up.
 pub async fn connect_to(
@@ -77,9 +139,11 @@ pub async fn connect_to(
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
-) -> Result<TcpStream> {
+) -> Result<ProxyStream> {
     match proxy.kind {
-        ProxyKind::Socks5 => socks5::connect_to(addr, proxy, target, protect).await,
+        ProxyKind::Socks5 => socks5::connect_to(addr, proxy, target, protect)
+            .await
+            .map(|stream| ProxyStream::new(stream, Vec::new())),
         ProxyKind::Http => http::connect_to(addr, proxy, target, protect).await,
     }
 }
@@ -89,7 +153,7 @@ pub async fn connect(
     proxy: &ProxyConfig,
     target: &Target,
     protect: Option<&ProtectFn>,
-) -> Result<TcpStream> {
+) -> Result<ProxyStream> {
     let addr = resolve_host(&proxy.server, proxy.port)
         .await?
         .into_iter()
