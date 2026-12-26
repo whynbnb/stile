@@ -106,7 +106,16 @@ pub extern "C" fn stile_stop() {
 /// Engine status as JSON: `{"running":bool,"tun_name":..,"stats":{..}}`.
 #[no_mangle]
 pub extern "C" fn stile_status() -> *mut c_char {
-    let slot = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut slot = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    if slot
+        .as_ref()
+        .map(|running| running.handle.is_finished())
+        .unwrap_or(false)
+    {
+        // The engine task exited on its own (for example after a fatal
+        // ipstack error). Drop the stale slot so the UI sees it is stopped.
+        let _ = slot.take();
+    }
     let value = match &*slot {
         Some(running) => serde_json::json!({
             "running": true,
